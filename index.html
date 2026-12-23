@@ -80,7 +80,7 @@ input[type=checkbox]{width:26px;height:26px;accent-color:var(--coral)}
 <main id="menu" class="screen">
   <header>
     <h1>六つ花火</h1>
-    <p>ノーツが光る線に重なった瞬間に、そのレーンをタップ。長いノーツは終わりまで押し続けます。キーボードなら S D F J K L。</p>
+    <p>ノーツが光る線に重なった瞬間に、そのレーンをタップ。隣のレーンでも取れます。長いノーツは終わりまで押し続けます。キーボードなら S D F J K L。</p>
   </header>
   <section id="panel">
     <div id="songs" role="group" aria-label="曲"></div>
@@ -578,31 +578,48 @@ function miss(l) {
 }
 function sweep(l, t) { let n; while ((n = G.lanes[l][G.idx[l]]) && t > n.t + WIN[2]) miss(l); }
 
+/* レーン l で、時刻 t のタップが狙っていそうなノーツを探す */
+const SIDE = 0.07;   /* 隣のレーンは、この秒数だけ遠いものとして比べる */
+function aim(l, t) {
+  if (l < 0 || l > 5) return null;
+  sweep(l, t);
+  const q = G.lanes[l], cur = q[G.idx[l]], nx = q[G.idx[l] + 1];
+  if (!cur) return null;
+  /* 前のノーツを大きく過ぎていて次のほうが近ければ、次を狙ったとみなす */
+  const skip = !!nx && t - cur.t > WIN[1] && Math.abs(nx.t - t) < t - cur.t, n = skip ? nx : cur;
+  return Math.abs(t - n.t) <= WIN[2] ? { n, skip } : null;
+}
+
 function press(lane, ts) {
   if (!G || !G.on || G.auto) return;
   G.down[lane]++;
   playTap(); G.flash[lane] = G.T;
   if (G.base === null) return;
-  const t = at(ts) - adj(), q = G.lanes[lane];
-  sweep(lane, t);
-  /* 前のノーツを大きく過ぎていて次のほうが近ければ、次を狙ったとみなす */
-  const cur = q[G.idx[lane]], nx = q[G.idx[lane] + 1];
-  if (cur && nx && t - cur.t > WIN[1] && Math.abs(nx.t - t) < t - cur.t) miss(lane);
-  const n = q[G.idx[lane]];
-  if (!n) return;
-  const dt = t - n.t, a = Math.abs(dt);
-  if (a > WIN[2]) return;
-  G.idx[lane]++; n.done = true; G.devs.push(dt);
-  judge(a <= WIN[0] ? 0 : a <= WIN[1] ? 1 : 2, lane, dt);
-  if (n.end) G.hold[lane] = n;
+  const t = at(ts) - adj();
+  /* 押したレーンを優先し、両隣のノーツも取れるようにする */
+  let hit = null, top = 1e9;
+  for (const l of [lane, lane - 1, lane + 1]) {
+    const c = aim(l, t);
+    if (!c) continue;
+    const cost = Math.abs(t - c.n.t) + (l === lane ? 0 : SIDE);
+    if (cost < top) { top = cost; hit = c; }
+  }
+  if (!hit) return;
+  const n = hit.n, dt = t - n.t, a = Math.abs(dt);
+  if (hit.skip) miss(n.lane);
+  G.idx[n.lane]++; n.done = true; G.devs.push(dt);
+  judge(a <= WIN[0] ? 0 : a <= WIN[1] ? 1 : 2, n.lane, dt);
+  if (n.end) { n.by = lane; G.hold[n.lane] = n; }   /* by: 実際に押しているレーン */
 }
 function release(lane, ts) {
   if (!G || !G.on || G.auto) return;
   G.down[lane] = Math.max(0, G.down[lane] - 1);
-  const h = G.hold[lane];
-  if (!h || h.free || G.down[lane]) return;
-  G.hold[lane] = null; h.over = true;
-  judge(at(ts) - adj() < h.end - WIN[2] ? 3 : 0, lane, 0);
+  if (G.down[lane]) return;
+  G.hold.forEach((h, l) => {
+    if (!h || h.free || h.by !== lane) return;
+    G.hold[l] = null; h.over = true;
+    judge(at(ts) - adj() < h.end - WIN[2] ? 3 : 0, l, 0);
+  });
 }
 
 function step() {
