@@ -249,14 +249,15 @@ function chart(s, lv) {
 /* 音の並びにレーンを割り当てる。ev: 時刻 t・高さ p・長押しの終わり end・強拍 accent */
 function assign(ev, lv, seed) {
   /* 間隔が詰まりすぎた音を間引く */
-  const gapMin = [0.26, 0.17, 0.08][lv];
+  const auto = ev.length > 0 && ev[0].x !== undefined, gapMin = [0.26, auto ? 0.15 : 0.17, 0.08][lv];
   let last = -9;
   ev = ev.filter(e => { if (e.t - last < gapMin - 1e-6) return false; last = e.t; return true; });
 
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   const hand = l => l < 3 ? 0 : 1;
   const notes = [];
-  let L = 2, pp = 9, pt = -9, held = null, rep = 0;
+  const memo = new Map();   /* 同じフレーズで前に使ったレーン */
+  let L2 = -1, L = 2, pp = 9, pt = -9, held = null, rep = 0;
   const use = [0, 0, 0, 0, 0, 0];
   ev.forEach((e, i) => {
     const t = e.t, gap = t - pt, dp = e.p - pp;
@@ -264,24 +265,26 @@ function assign(ev, lv, seed) {
     if (held && held.end + 0.12 < t) held = null;
     /* 音の動きに近く、まだ出番の少ないレーンを選ぶ */
     const same = dp === 0 && gap > 0.24 && rep < 2;
-    const aim = same ? L : L + (dp > 0 || (dp === 0 && rnd() < 0.5) ? 1 : -1) * (Math.abs(dp) > 2 || rnd() < 0.4 ? 2 : 1);
+    const aim = e.x !== undefined ? e.x : same ? L : L + (dp > 0 || (dp === 0 && rnd() < 0.5) ? 1 : -1) * (Math.abs(dp) > 2 || rnd() < 0.4 ? 2 : 1);
     const low = Math.min(...use);
     let l = L, top = 1e9;
     for (let c = 0; c < 6; c++) {
       if (held && hand(c) === hand(held.lane)) continue;                    /* 長押し中は反対の手 */
-      if (gap < 0.24 && (c === L || (!held && hand(c) === hand(L)))) continue; /* 速い連打は左右交互 */
-      const cost = Math.abs(c - aim) + (c === L && !same ? 2 : 0) + (use[c] - low) * 0.3;
+      if (auto && gap < 0.24 && c === L2) continue;                         /* 同時押しの直後は別のレーンへ */
+      if (gap < 0.24 && (c === L || (!held && hand(c) === hand(L) && (e.x === undefined || gap < 0.125)))) continue; /* 速い連打は左右交互 */
+      const cost = Math.abs(c - aim) + (c === L && !same ? 2 : 0) + (use[c] - low) * (e.x === undefined ? 0.3 : 0.06) - (e.key !== undefined && memo.get(e.key) === c ? 50 : 0);
       if (cost < top) { top = cost; l = c; }
     }
     rep = l === L ? rep + 1 : 0; use[l]++;
-    const isHold = lv > 0 && e.end > 0 && !held;
+    if (e.key !== undefined && !memo.has(e.key)) memo.set(e.key, l);
+    const isHold = (lv > 0 || e.x !== undefined) && e.end > 0 && !held;
     const n = { t, lane: l, end: isHold ? e.end : 0 };
     notes.push(n);
     /* 強拍の同時押し(長押し中は足さず、同時に押すのは最大2つまで) */
-    const room = 0.17;
+    const room = auto ? 0.15 : 0.17; L2 = -1;
     if (e.accent && !held && !isHold && gap >= room && nextGap >= room) {
       const pair = l === 2 ? 4 : l === 3 ? 1 : 5 - l;   /* 隣り合うと1つに見えるので、必ず1レーン以上あける */
-      notes.push({ t, lane: pair, end: 0 }); use[pair]++;
+      notes.push({ t, lane: pair, end: 0 }); use[pair]++; L2 = pair;
     }
     if (isHold) held = n;
     L = l; pp = e.p; pt = t;
@@ -293,9 +296,9 @@ function assign(ev, lv, seed) {
    音の鳴り始めの強さを10ミリ秒ごとに調べ、テンポと拍の位置を求める */
 async function analyze(buf, onProgress) {
   const sr = buf.sampleRate, d = Math.max(1, Math.round(sr / 23000)), fs = sr / d, n = Math.floor(buf.length / d);
-  const x = new Float32Array(n), nc = Math.min(2, buf.numberOfChannels);
+  const x = new Float32Array(n), nc = Math.min(2, buf.numberOfChannels), xl = new Float32Array(n), xr = nc > 1 ? new Float32Array(n) : xl;
   let pw = 0;
-  for (let c = 0; c < nc; c++) { const q = buf.getChannelData(c); for (let i = 0, j = 0; i < n; i++) { let v = 0; for (let k = 0; k < d; k++) v += q[j++]; x[i] += v / d / nc; } }
+  for (let c = 0; c < nc; c++) { const q = buf.getChannelData(c); for (let i = 0, j = 0; i < n; i++) { let v = 0; for (let k = 0; k < d; k++) v += q[j++]; x[i] += v / d / nc; (c ? xr : xl)[i] = v / d; } }
   for (let i = 0; i < n; i++) pw += x[i] * x[i];
   const norm = 0.1 / Math.sqrt(pw / n + 1e-12);
 
@@ -324,7 +327,7 @@ async function analyze(buf, onProgress) {
       all += e; E[f * B + b] = Math.log(1 + 2 * Math.sqrt(e));
     }
     loud[f] = Math.sqrt(all);
-    if (f % 600 === 599) { if (onProgress) onProgress(f / F * 0.85); await new Promise(r => setTimeout(r)); }
+    if (f % 600 === 599) { if (onProgress) onProgress(f / F * 0.22); await new Promise(r => setTimeout(r)); }
   }
 
   /* 鳴り始めの強さ(低音だけのものも別に持つ) */
@@ -345,26 +348,41 @@ async function analyze(buf, onProgress) {
 
   const near = (a, t, r = 2) => { let v = 0; for (let i = Math.round(t) - r; i <= Math.round(t) + r; i++) if (i >= 0 && i < F && a[i] > v) v = a[i]; return v; };
 
-  /* だいたいのテンポ: 同じ間隔で山が並ぶ速さを探す */
-  const maxLag = Math.min(Math.ceil(4 * 60 / 70 / dt) + 2, F - 1), ac_ = new Float32Array(maxLag + 2);
-  for (let l = 20; l <= maxLag; l++) { let s = 0; for (let f = l; f < F; f++) s += peak[f] * peak[f - l]; ac_[l] = s / (F - l); }
-  const at = l => { const i = Math.floor(l); return i + 1 > maxLag ? 0 : ac_[i] + (ac_[i + 1] - ac_[i]) * (l - i); };
+  /* だいたいのテンポ: 12秒ごとに周期の強さを調べて平均し、1拍・半拍・1/4拍(または3連)がそろって強い速さを選ぶ */
+  const cap = Float32Array.from(peak, v => Math.min(5, v)), wl = Math.max(1, Math.round(12 / dt)), TB = 860, tab = new Float32Array(TB + 1), tabLow = new Float32Array(TB + 1);
+  {
+    let ls = 0; for (const v of low) ls += v; const lm = ls / F * 1.5;
+    for (let q = 35; q <= TB; q++) {
+      const sr_ = Math.sin(6.283185 * q / 60 * dt), cr = Math.cos(6.283185 * q / 60 * dt); let s1 = 0, m1 = 0, s2 = 0, m2 = 0;
+      for (let f0 = 0; f0 < F; f0 += wl) {
+        let c = 1, s = 0, a = 0, b = 0, a2 = 0, b2 = 0; const f1 = Math.min(F, f0 + wl);
+        for (let f = f0; f < f1; f++) { const v = cap[f], u = low[f] > lm ? low[f] - lm : 0; a += v * c; b += v * s; a2 += u * c; b2 += u * s; m1 += v; m2 += u; const n_ = c * cr - s * sr_; s = s * cr + c * sr_; c = n_; }
+        s1 += Math.hypot(a, b); s2 += Math.hypot(a2, b2);
+      }
+      tab[q] = s1 / (m1 || 1); tabLow[q] = s2 / (m2 || 1);
+    }
+    if (onProgress) onProgress(0.23); await new Promise(r => setTimeout(r));
+  }
+  const M = (t, q) => { let v = 0; for (let i = Math.max(35, Math.floor(q) - 1); i <= Math.min(TB, Math.floor(q) + 2); i++) if (t[i] > v) v = t[i]; return v; };
   let bpm = 120, top = -1;
-  for (let q = 70; q <= 200; q += 0.5) {
-    const l = 60 / q / dt, s = (at(l) + at(2 * l) + at(4 * l) + 0.5 * at(3 * l) + 0.5 * at(l / 2)) * Math.exp(-0.5 * (Math.log2(q / 135) / 0.55) ** 2);
+  for (let q = 72; q <= 208; q += 0.5) {
+    const s = (1.4 * M(tab, q) + 0.7 * M(tabLow, q) + 0.4 * M(tabLow, q / 2) + Math.max(M(tab, 2 * q) + 0.6 * M(tab, 4 * q), 0.8 * (M(tab, 3 * q) + 0.6 * M(tab, Math.min(TB - 3, 6 * q))))) * Math.exp(-0.5 * (Math.log2(q / 130) / 0.6) ** 2);
     if (s > top) { top = s; bpm = q; }
   }
   /* 曲全体で細かく合わせ込む */
   const idx = []; for (let f = 0; f < F; f++) if (peak[f] > 0.8) idx.push(f);
-  const power = fr => [1, 2, 4].reduce((a, h) => { let c = 0, s = 0; for (const f of idx) { const p = 6.283185 * h * fr * f * dt; c += peak[f] * Math.cos(p); s += peak[f] * Math.sin(p); } return a + Math.hypot(c, s); }, 0);
-  let fr = bpm / 60, best = -1; const span = fr * 0.015, stp = Math.max(0.12 / (F * dt), span / 150);
+  const power = (fr, i0 = 0, i1 = F, hs = [1, 2, 3, 4]) => hs.reduce((a, h) => { let c = 0, s = 0; for (const f of idx) { if (f < i0 || f >= i1) continue; const p = 6.283185 * h * fr * f * dt; c += cap[f] * Math.cos(p); s += cap[f] * Math.sin(p); } return a + Math.hypot(c, s); }, 0);
+  let fr = bpm / 60, best = -1; const span = fr * 0.02, stp = Math.max(0.06 / (F * dt), span / 400);
   for (let q = fr - span, c = fr; q <= c + span; q += stp) { const s = power(q); if (s > best) { best = s; fr = q; } }
-  if (onProgress) onProgress(0.92); await new Promise(r => setTimeout(r));
-
-  /* 遅いテンポで細かい音が多い曲は、倍の速さとして数える */
-  {
-    const l = 60 / (fr * 60) / dt; if (fr * 60 < 105 && at(l / 4) > 0.45 * at(l / 2) && at(l / 2) > 0.45 * at(l)) fr *= 2;
+  /* 全曲を1つの速さで数えても強さが落ちなければ、一定テンポの曲 */
+  let part = 0; const each = [];
+  for (let f0 = 0; f0 < F; f0 += wl) {
+    let m = 0, q = 0; for (let k = -12; k <= 12; k++) { const z = bpm / 60 * (1 + k * 0.004), s = power(z, f0, f0 + wl); if (s > m) { m = s; q = z; } }
+    part += m; if (m) each.push(q);
   }
+  const hold = best / (part || 1);
+  if (hold <= 0.9 && each.length) fr = each.sort((a, b) => a - b)[each.length >> 1];
+  if (onProgress) onProgress(0.24); await new Promise(r => setTimeout(r));
 
   /* 拍をたどる: 山に乗りつつ、間隔がテンポから離れない道筋を選ぶ */
   const P = 1 / fr / dt, C = new Float32Array(F), from = new Int32Array(F).fill(-1), a0 = Math.round(P * 0.6), a1 = Math.round(P * 1.6);
@@ -381,11 +399,10 @@ async function analyze(buf, onProgress) {
   const fit = (i0, i1) => { let sx = 0, sy = 0, sxx = 0, sxy = 0, m = 0; for (let i = i0; i < i1; i++) { const q = 0.05 + Math.min(4, near(peak, raw[i])); m += q; sx += q * i; sy += q * raw[i]; sxx += q * i * i; sxy += q * i * raw[i]; } const k = (m * sxy - sx * sy) / (m * sxx - sx * sx || 1); return [(sy - k * sx) / m, k]; };
   let beats, steady = false;
   if (raw.length > 8) {
-    const at4 = b => Math.min(4, near(peak, b)), per0 = 1 / fr / dt;
+    const per0 = 1 / fr / dt;
     let b0 = 0, g = -1;
     for (let q = 0; q < per0; q += 0.5) { let s = 0; for (let b = q; b < F; b += per0) s += Math.min(4, val(peak, b)); if (s > g) { g = s; b0 = q; } }
-    let even = 0, m = 0; for (let b = b0; b < F; b += per0) { even += at4(b); m++; }
-    steady = even / m > 0.85 * raw.reduce((a, b) => a + at4(b), 0) / raw.length;
+    steady = hold > 0.9;
     if (steady) {
       /* 各拍のすぐ近くの山を集めて、いちばん合う間隔と位置を求め直す */
       let a = b0, k = per0;
@@ -421,56 +438,224 @@ async function analyze(buf, onProgress) {
   const ph = [0, 0, 0, 0]; beats.forEach((b, i) => { ph[i % 4] += Math.min(8, near(low, b)) + 0.3 * near(peak, b); });
   const down = ph.indexOf(Math.max(...ph));
 
-  /* 音ごとの情報を、細かい拍のマス目に並べる */
-  const mean = new Float32Array(B); for (let f = 0; f < F; f++) for (let b = 0; b < B; b++) mean[b] += E[f * B + b] / F;
-  const slots = [];
-  for (let i = 0; i + 1 < beats.length; i++) for (let j = 0; j < sub; j++) {
-    const k = beats[i + 1] - beats[i], f = beats[i] + k * j / sub, q = Math.min(F - 1, Math.max(0, Math.round(f) + 4));
-    let pb = 12, pv = -9; for (let b = 12; b < 30; b++) { const v = E[q * B + b] - mean[b]; if (v > pv) { pv = v; pb = b; } }
-    let h = q; const ref = E[q * B + pb]; while (h < F && h - q < 300 && E[h * B + pb] > ref - 0.6 && ref > 0.5) h++;
-    let ld = 0; for (let z = 0; z < 8; z++) ld += loud[Math.min(F - 1, q + z)] / 8;
-    slots.push({ t: Math.round((f * dt + LATE) * 1e4) / 1e4, v: Math.round(near(peak, f) * 100) / 100, j, beat: i - down, p: Math.round((pb - 12) * 14 / 17), len: Math.round((h - q) * dt * 100) / 100, loud: Math.round(ld * 100) / 100 });
+  /* ---- 楽器ごとに分けて、細かい拍のマス目に並べる ---- */
+  const tones = await melodyOf(xl, xr, fs, hop, F, norm, p => onProgress && onProgress(0.25 + p * 0.7));
+  const band = (b0, b1) => {   /* 指定した高さの帯だけの、鳴り始めの強さ */
+    const a = new Float32Array(F), o = new Float32Array(F);
+    for (let f = 2; f < F; f++) { let v = 0; for (let b = b0; b < b1; b++) { const p = (f - 2) * B + b; const e = f + 1 < F ? Math.max(E[f * B + b], E[(f + 1) * B + b]) : E[f * B + b], up = e - Math.max(E[p], b > b0 ? E[p - 1] : 0, b < b1 - 1 ? E[p + 1] : 0);
+      if (up <= 0) continue;
+      let lo = e; for (let z = f + 5; z <= f + 11 && z < F; z++) if (E[z * B + b] < lo) lo = E[z * B + b];
+      v += Math.min(up, 1.5 * (e - lo)); } a[f] = v; }
+    let m = 0; const r = 30; for (let f = 0; f < F + r; f++) { if (f < F) m += a[f]; if (f > 2 * r) m -= a[f - 2 * r - 1]; const c = f - r; if (c >= 0) o[c] = Math.max(0, a[c] - 1.3 * m / (2 * r + 1)); }
+    return o;
+  };
+  const drums = [band(0, 8), band(20, 33), band(34, B)], grid = [];
+  for (let i = 0; i + 1 < beats.length; i++) for (let j = 0; j < sub; j++) grid.push({ f: beats[i] + (beats[i + 1] - beats[i]) * j / sub, j, beat: i - down });
+  /* 大きさは楽器ごとにそろえる。小さな音の楽器も同じように扱うため */
+  const level = a => { const q = a.filter(v => v > 0).sort((x, y) => x - y); return q[Math.floor(q.length * 0.9)] || 1; };
+  const cols = [...drums, tones.riff].map(a => { const v = grid.map(q => near(a, q.f)), l = level(v); return v.map(z => Math.min(1.5, z / l)); });
+  const slots = grid.map((q, i) => {
+    let ld = 0; for (let z = 0; z < 8; z++) ld += loud[clamp(Math.round(q.f) + z, 0, F - 1)] / 8;
+    const c = clamp(Math.round(q.f) + 3, 0, F - 1);
+    return { t: q.f * dt, j: q.j, beat: q.beat, k: cols[0][i], s: cols[1][i], h: cols[2][i], r: cols[3][i], rp: tones.riffPitch[c], o: Math.min(2, near(peak, q.f)), m: 0, mp: 0, md: 0, loud: ld };
+  });
+  /* メロディの音を、いちばん近いマス目へ */
+  let gi = 0;
+  for (const n of tones.notes) {
+    while (gi + 1 < grid.length && Math.abs(grid[gi + 1].f - n.f) <= Math.abs(grid[gi].f - n.f)) gi++;
+    const q = slots[gi], w = clamp(1.35 * n.v - 0.15, 0.1, 1.3) * (n.len < 7 ? 0.7 : 1) * (near(peak, n.f, 3) > 0.5 ? 1 : 0.55);   /* 鳴り始めのない、音程のすべりは弱く */
+    if (Math.abs(grid[gi].f - n.f) * dt < 0.075 && w > q.m && w > 0.3) { q.m = w; q.mp = n.p; q.md = (n.f + n.len - grid[gi].f) * dt; }
   }
+  for (const q of slots) for (const k in q) q[k] = Math.round(q[k] * (k === 't' ? 1e4 : 100)) / (k === 't' ? 1e4 : 100);
   const per = (beats[beats.length - 1] - beats[0]) / (beats.length - 1) * dt;
-  return { ver: 1, bpm: Math.round(600 / per) / 10, steady, sub, slots };
+  return { ver: AN_VER, bpm: Math.round(600 / per) / 10, steady, sub, slots };
 }
-const LATE = 0;
+const AN_VER = 2;
 
-/* 解析結果から譜面を作る。鳴っている音の強い順に、難易度ごとの数だけ選ぶ */
+/* 歌・メロディの高さと長さ、伴奏の鳴り始めを取り出す */
+async function melodyOf(xl, xr, fs, hop, F, norm, onProgress) {
+  const N = 2048, LG = 11, Q = 168, lo = 40, P = 77, p0 = 20;    /* 半音の半分きざみ。lo: いちばん低い音、p0: メロディの下限 */
+  const win = new Float32Array(N), cos = new Float32Array(N / 2), sin = new Float32Array(N / 2), rev = new Uint16Array(N);
+  for (let i = 0; i < N; i++) { win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N); let r = 0; for (let b = 0; b < LG; b++) r |= (i >> b & 1) << (LG - 1 - b); rev[i] = r; }
+  for (let i = 0; i < N / 2; i++) { cos[i] = Math.cos(2 * Math.PI * i / N); sin[i] = Math.sin(2 * Math.PI * i / N); }
+  const pos = Array.from({ length: Q }, (_, q) => { const c = m => 440 * 2 ** ((m - 69) / 12) / fs * N; return [c(lo + q / 2), Math.ceil(c(lo + q / 2 - 0.25)), Math.floor(c(lo + q / 2 + 0.25))]; });
+  const A = new Float32Array(F * Q), V = new Float32Array(F * Q), re = new Float32Array(N), im = new Float32Array(N), mid = new Float32Array(N / 2 + 1), side = new Float32Array(N / 2 + 1), n = xl.length;
+  const rest = () => new Promise(r => setTimeout(r));
+  for (let f = 0; f < F; f++) {
+    const o = f * hop - N / 2;
+    /* 左右をまとめて変換し、中央の音(歌など)と左右に広がる音に分ける */
+    for (let i = 0; i < N; i++) { const j = o + i, k = rev[i], w = j >= 0 && j < n ? win[i] * norm : 0; re[k] = w && xl[j] * w; im[k] = w && xr[j] * w; }
+    for (let len = 2; len <= N; len <<= 1) {
+      const h = len >> 1, st = N / len;
+      for (let i = 0; i < N; i += len) for (let j = 0, k = 0; j < h; j++, k += st) {
+        const a = i + j, b = a + h, tr = re[b] * cos[k] + im[b] * sin[k], ti = im[b] * cos[k] - re[b] * sin[k];
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+      }
+    }
+    for (let k = 1; k < N / 2; k++) {
+      const z = N - k, lr = re[k] + re[z], li = im[k] - im[z], rr_ = im[k] + im[z], ri = re[z] - re[k];
+      mid[k] = Math.hypot(lr + rr_, li + ri) / 4; side[k] = Math.hypot(lr - rr_, li - ri) / 4;
+    }
+    for (let q = 0; q < Q; q++) {
+      const [c, a, b] = pos[q]; let m = 0, s = 0;
+      if (b > a) for (let k = a; k <= b && k < N / 2; k++) { if (mid[k] > m) m = mid[k]; if (side[k] > s) s = side[k]; }
+      else { const i = Math.floor(c), r = c - i; m = mid[i] * (1 - r) + mid[i + 1] * r; s = side[i] * (1 - r) + side[i + 1] * r; }
+      A[f * Q + q] = Math.sqrt(m + s); V[f * Q + q] = Math.sqrt(m) * (m / (m + s + 1e-9));
+    }
+    if (f % 300 === 299) { onProgress(f / F * 0.6); await rest(); }
+  }
+  /* 伸びる音(歌・楽器)と、打つ音(太鼓)に分ける: 時間方向と高さ方向の中央の値を比べる */
+  const wide = pos.map(([c]) => clamp(Math.ceil(2.6 * 24 * Math.log2(1 + 2 / c)), 5, 14)), tmp = new Float32Array(29), med = c => { for (let i = 1; i < c; i++) { const v = tmp[i]; let j = i - 1; while (j >= 0 && tmp[j] > v) { tmp[j + 1] = tmp[j]; j--; } tmp[j + 1] = v; } return tmp[c >> 1]; };
+  const HA = new Float32Array(F * Q), HV = new Float32Array(F * Q);
+  for (let f = 0; f < F; f++) {
+    let sm = 0;
+    for (let q = 0; q < Q; q++) {
+      let c = 0; for (let z = Math.max(0, f - 3); z <= Math.min(F - 1, f + 3); z++) tmp[c++] = A[z * Q + q]; const h = med(c);
+      c = 0; for (let z = Math.max(0, q - wide[q]); z <= Math.min(Q - 1, q + wide[q]); z++) tmp[c++] = A[f * Q + z]; const p = med(c);
+      const g = h * h / (h * h + p * p * 0.6 + 1e-9); HA[f * Q + q] = A[f * Q + q] * g; HV[f * Q + q] = V[f * Q + q] * g; sm += A[f * Q + q];
+    }
+    sm = sm / Q + 0.02; for (let q = 0; q < Q; q++) HV[f * Q + q] /= sm;
+    if (f % 300 === 299) { onProgress(0.6 + f / F * 0.25); await rest(); }
+  }
+  /* 倍音の重なりから、歌・メロディらしい高さの目立ち具合を求める */
+  const off = [0, 24, 38, 48, 56, 62, 67, 72, 76, 80], wt = [1, 0.8, 0.65, 0.52, 0.42, 0.36, 0.3, 0.26, 0.22, 0.2], H = 10, SAL = new Float32Array(F * P), tops = new Float32Array(F);
+  for (let f = 0; f < F; f++) { let t = 0; for (let p = 0; p < P; p++) { let s = 0;
+      /* となりの倍音がないのに1つだけ強いものは、別の音の倍音とみなして小さく数える */
+      for (let h = 0; h < H; h++) {
+        const q = p + p0 + off[h]; if (q >= Q) break;
+        const v = HV[f * Q + q]; if (!h) { s += v; continue; }
+        const a = HV[f * Q + p + p0 + off[h - 1]], q2 = h < 9 ? p + p0 + off[h + 1] : Q, b = q2 < Q ? HV[f * Q + q2] : a;
+        s += wt[h] * Math.min(v, 0.15 * v + 0.7 * (a + b));
+      }
+      s *= clamp(1 - (58 - (p + p0) / 2 - lo) * 0.05, 0.4, 1);   /* 低音の楽器を歌と間違えないように */
+      SAL[f * P + p] = s; if (s > t) t = s; } tops[f] = t; }
+  const sorted = Float32Array.from(tops).sort(), unit = sorted[Math.floor(F * 0.7)] || 1, quiet = 0.5;
+  /* 飛びすぎない、いちばん自然な高さの道筋を選ぶ(最後の1つは「メロディなし」) */
+  const back = new Uint8Array(F * (P + 1)); let cur = new Float32Array(P + 1), nxt = new Float32Array(P + 1);
+  const jump = Float32Array.from({ length: P }, (_, d) => d ? 0.5 + 0.012 * Math.min(d, 30) : 0);
+  for (let f = 0; f < F; f++) {
+    for (let p = 0; p <= P; p++) {
+      let b = -1e9, a = 0;
+      if (p === P) { for (let z = 0; z <= P; z++) { const v = cur[z] - (z === P ? 0 : 0.3); if (v > b) { b = v; a = z; } } b += quiet; }
+      else { for (let z = 0; z < P; z++) { const v = cur[z] - jump[z > p ? z - p : p - z]; if (v > b) { b = v; a = z; } } if (cur[P] - 0.3 > b) { b = cur[P] - 0.3; a = P; } b += SAL[f * P + p] / unit; }
+      nxt[p] = b; back[f * (P + 1) + p] = a;
+    }
+    let m = -1e9; for (const v of nxt) if (v > m) m = v; for (let p = 0; p <= P; p++) nxt[p] -= m;
+    [cur, nxt] = [nxt, cur];
+    if (f % 1000 === 999) { onProgress(0.85 + f / F * 0.13); await rest(); }
+  }
+  const path = new Uint8Array(F); { let p = cur.indexOf(Math.max(...cur)); for (let f = F - 1; f >= 0; f--) { path[f] = p; p = back[f * (P + 1) + p]; } }
+  /* 高さが変わった所と、同じ高さで鳴り直した所で音を区切る */
+  const notes = []; let st = -1, base = 0;
+  const rise = f => { const p = path[f]; if (p === P || f < 4 || f + 4 >= F) return 0; const g = []; for (let h = 0; h < 5; h++) { const q = p + p0 + off[h]; if (q >= Q) break; let a = 0, b = 0; for (let z = 1; z <= 3; z++) { a += V[(f - z - 1) * Q + q]; b += V[(f + z) * Q + q]; } g.push(b / (a + 0.05) - 1); } return g.sort((x, y) => x - y)[g.length >> 1]; };
+  const end = f => { if (st >= 0 && f - st >= 5) { let v = 0; for (let z = st; z < f; z++) v += SAL[z * P + base]; notes.push({ f: st, len: f - st, p: (base + p0) / 2 + lo, v: v / (f - st) / unit }); } st = -1; };
+  for (let f = 0; f < F; f++) {
+    const p = path[f];
+    if (p === P) { end(f); continue; }
+    if (st < 0) { st = f; base = p; continue; }
+    if (Math.abs(p - base) >= 2 && f + 4 < F && Math.abs(path[f + 4] - base) >= 2) { end(f); st = f; base = path[Math.min(F - 1, f + 4)] === P ? p : path[Math.min(F - 1, f + 4)]; continue; }
+    if (f - st >= 7) { const r = rise(f); if (r > 0.35 && r >= rise(f - 1) && r > rise(f + 1)) { end(f); st = f; base = p; } }
+  }
+  end(F);
+  /* 伴奏に重なって途中で切れた音をつなぎ直す: 同じ高さに戻り、鳴り直していなければ1つの音 */
+  for (let i = 0; i < notes.length; i++) for (const s of [2, 1]) {
+    const a = notes[i], b = notes[i + s];
+    if (!b || Math.abs(a.p - b.p) > 0.5 || b.f - a.f - a.len > 12 || (s === 2 && notes[i + 1].len > 12)) continue;
+    let w = 0; for (let z = b.f - 2; z <= b.f + 2; z++) w = Math.max(w, rise(z));
+    if (w < 0.6) { a.len = b.f + b.len - a.f; notes.splice(i + 1, s); i--; break; }
+  }
+  /* 伴奏: メロディの倍音を除いた、伸びる音の鳴り始め */
+  const riff = new Float32Array(F), riffPitch = new Float32Array(F);
+  for (let f = 3; f + 1 < F; f++) {
+    let s = 0, b = 0, bq = 0; const p = path[f + 1];
+    for (let q = 10; q < 130; q++) {
+      let v = HA[(f + 1) * Q + q] - Math.max(HA[(f - 3) * Q + q], HA[(f - 3) * Q + q - 1], HA[(f - 3) * Q + q + 1]);
+      if (v <= 0) continue;
+      if (p !== P) for (let h = 0; h < 6; h++) if (Math.abs(q - p - p0 - off[h]) <= 1) { v = 0; break; }
+      s += v; if (v > b) { b = v; bq = q; }
+    }
+    riff[f] = s; riffPitch[f] = lo + bq / 2;
+  }
+  { const c = Float32Array.from(riff); let m = 0; const r = 30; for (let f = 0; f < F + r; f++) { if (f < F) m += c[f]; if (f > 2 * r) m -= c[f - 2 * r - 1]; if (f >= r) riff[f - r] = Math.max(0, c[f - r] - 1.3 * m / (2 * r + 1)); } }
+  return { notes, riff, riffPitch };
+}
+
+/* ========== 解析結果から譜面を作る ==========
+   歌・メロディを主役にし、ない所では伴奏と太鼓を主役にする。同じフレーズは同じ配置にする */
 function chartAuto(s, lv) {
-  const { slots, sub } = s.an, dens = [1.9, 3.7, 6.2][lv], gapMin = [0.26, 0.17, 0.08][lv];
-  const wt = sub === 4 ? [[1.3, 0, 0.7, 0], [1.25, 0.4, 1, 0.4], [1.2, 0.7, 1.1, 0.7]][lv] : [[1.3, 0, 0.6], [1.2, 0.7, 0.8], [1.2, 0.9, 1]][lv];
-  const bars = new Map(); slots.forEach(q => { const b = Math.floor(q.beat / 4); if (!bars.has(b)) bars.set(b, []); bars.get(b).push(q); });
-  const mid = a => { const q = [...a].sort((x, y) => x - y); return q[q.length >> 1] || 1; };
-  const list = [...bars.values()], ld = list.map(b => b.reduce((a, q) => a + q.loud, 0) / b.length), base = mid(ld.filter(v => v > 0.05 * Math.max(...ld)));
-  const hits = slots.map(q => q.v).filter(v => v > 0.3), ref = mid(hits);
+  const { slots, sub, bpm } = s.an, beat = 60 / bpm, dens = [2, 4, 6.8][lv], gapMin = [0.26, 0.155, 0.08][lv];
+  const mid = a => { const q = [...a].sort((x, y) => x - y); return q[q.length >> 1] || 0; };
+  const map = new Map(); slots.forEach(q => { const b = Math.floor(q.beat / 4); if (!map.has(b)) map.set(b, []); map.get(b).push(q); });
+  const bars = [...map.values()], ld = bars.map(b => b.reduce((a, q) => a + q.loud, 0) / b.length), top = Math.max(...ld), base = mid(ld.filter(v => v > 0.1 * top)) || 1;
+
+  /* くり返しを探す: いつも同じ部分を差し引いた特徴を、続けて4小節ぶん照らし合わせる */
+  const N = bars.length, W = Math.min(4, N), size = 4 * sub, feat = bars.map(b => { const v = new Float32Array(size * 6); b.forEach(q => { const i = ((q.beat % 4 + 4) % 4 * sub + q.j) * 6; v[i] = q.k; v[i + 1] = q.s; v[i + 2] = q.h * 0.6; v[i + 3] = q.r; v[i + 4] = q.o * 0.7; v[i + 5] = q.m; }); return v; });
+  { const m = new Float32Array(size * 6); for (const v of feat) v.forEach((x, i) => { m[i] += x / N; }); for (const v of feat) { let n = 0; v.forEach((x, i) => { v[i] = x - m[i]; n += v[i] * v[i]; }); n = Math.sqrt(n) || 1; v.forEach((x, i) => { v[i] = x / n; }); } }
+  const sm = new Float32Array(N * N); for (let i = 0; i < N; i++) for (let j = 0; j < i; j++) { const a = feat[i], b = feat[j]; let d = 0; for (let z = 0; z < a.length; z++) d += a[z] * b[z]; sm[i * N + j] = d; }
+  const same = (i, j) => sm[i * N + j];
+  const groups = [], of = [];
+  for (let i = 0; i < N; i++) {
+    let src = -1, best = 0.5;
+    for (let j = 0; j < i; j++) {
+      if (bars[j].length !== bars[i].length) continue;
+      const one = same(i, j); if (one < best - 0.15) continue;
+      for (let o = 0; o < W; o++) { if (j - o < 0 || i - o + W > N) continue; let v = 0; for (let z = 0; z < W; z++) v += same(i - o + z, j - o + z) / W; if (v > best) { best = v; src = j; } }
+    }
+    const g = src < 0 ? { n: 0, bars: [], id: groups.length } : of[src]; if (src < 0) groups.push(g);
+    g.n++; g.bars.push(bars[i]); of.push(g);
+  }
+
+  const [cM, cD, cR, cH, need] = [[1, 0.45, 0.4, 0, 0.5], [1, 0.62, 0.6, 0.12, 0.46], [1, 0.8, 0.82, 0.4, 0.38]][lv];
+  const pulse = sub === 4 ? [[0.35, -9, 0.08, -9], [0.3, -0.12, 0.16, -0.12], [0.22, 0, 0.14, 0]][lv] : [[0.35, -9, 0.05], [0.3, 0, 0.08], [0.22, 0, 0.1]][lv];
+  /* 速い曲の16分は、はっきり鳴っている所だけに置く */
+  if (sub === 4 && beat / 4 < 0.105) pulse[1] -= 0.22, pulse[3] -= 0.22;
+  for (const g of groups) {
+    const n = g.bars[0].length, avg = (i, k) => g.bars.reduce((a, b) => a + b[i][k], 0) / g.n;
+    g.q = g.bars[0].map((q, i) => { const w = g.bars.map(b => b[i]).filter(z => z.m > 0), r = w[0]; return { j: q.j, i, k: avg(i, 'k'), s: avg(i, 's'), h: avg(i, 'h'), r: avg(i, 'r'), o: avg(i, 'o'), rp: q.rp, m: w.length > g.n * 0.45 ? mid(w.map(z => z.m)) : 0, mp: r ? mid(w.map(z => z.mp)) : 0, md: r ? mid(w.map(z => z.md)) : 0 }; });
+    const sung = g.q.filter(q => q.m).length / n * sub, lead = sung > 0.5, up = lead ? 1 : 1.55;   /* 1拍あたりのメロディの数 */
+    for (const q of g.q) {
+      const hit = Math.max(q.k * 0.9, q.s);
+      q.w = Math.max(cM * q.m, up * cD * hit, up * cR * q.r, up * cH * q.h) + 0.18 * Math.min(1, q.m + 0.5 * hit + 0.5 * q.r);
+      q.w *= 0.55 + 0.45 * Math.min(1, q.o / 0.7);   /* 実際に音が鳴り始める所を優先する */
+      q.ok = q.w > need + (lv === 2 && q.j % 2 && sub === 4 && beat / 4 < 0.105 ? 0.3 : 0); q.w += pulse[q.j]; q.hit = hit;
+    }
+    g.lead = lead;
+  }
+
+  /* 小節ごとに、盛り上がりに応じた数だけ選ぶ */
+  const smooth = ld.map((_, i) => { const a = ld.slice(Math.max(0, i - 1), i + 3); return a.reduce((x, y) => x + y, 0) / a.length; });
   let ev = [];
-  list.forEach((b, i) => {
-    if (ld[i] < base * 0.08) return;                                       /* 無音に近い小節は休み */
-    const near = mid(list.slice(Math.max(0, i - 2), i + 3).flat().map(q => q.v).filter(v => v > 0.3));
-    const dur = b[b.length - 1].t - b[0].t + (b[1] ? b[1].t - b[0].t : 0), room = dens * dur * clamp(ld[i] / base, 0.55, 1.15);
-    const pick = [];
-    b.map(q => ({ q, w: q.v * wt[q.j] })).filter(({ q, w }) => w > 0 && q.v > Math.max([0.4, 0.3, 0.18][lv] * near, 0.1 * ref) && q.t > 0.05 && q.t < s.len - 1.2)
-      .sort((x, y) => y.w - x.w).forEach(({ q }) => { if (pick.length < Math.round(room) && pick.every(z => Math.abs(z.t - q.t) >= gapMin - 0.004)) pick.push(q); });
+  bars.forEach((b, i) => {
+    if (ld[i] < base * 0.1) return;
+    const g = of[i], dur = b.length / sub * beat, room = Math.round(dens * dur * clamp(smooth[i] / base, 0.6, 1.2)), pick = [];
+    for (const q of g.q.filter(q => q.ok && q.w > 0).sort((x, y) => y.w - x.w || x.i - y.i)) {
+      if (pick.length >= room) break;
+      const t = b[q.i].t; if (t > 0.05 && t < s.len - 1.2 && pick.every(z => Math.abs(z.t - t) >= gapMin - 0.004)) pick.push({ t, q, g, key: g.id * 100 + q.i });
+    }
     ev.push(...pick);
   });
   ev.sort((a, b) => a.t - b.t);
-  ev = ev.filter((q, i) => !i || q.t - ev[i - 1].t >= gapMin - 0.004);
-  /* 伸びている音を長押しに、特に強い拍を同時押しにする */
-  const strong = ev.filter(q => !q.j).map(q => q.v).sort((a, b) => b - a), cut = strong[Math.floor(strong.length * [0, 0.16, 0.32][lv])] ?? 1e9;
-  const grid = slots.map(q => q.t); let free = 0, out = [];
-  ev.forEach(q => {
-    const beat = 60 / s.an.bpm, o = { t: q.t, p: q.p, end: 0, accent: lv > 0 && !q.j && q.v >= cut };
-    if (lv && !o.accent && q.j % 2 === 0 && q.len >= Math.max(0.5, beat) && q.t >= free) {
-      const e = grid.filter(t => t > q.t + 0.45 && t <= q.t + Math.min(q.len, beat * 4, 2)).pop();
-      if (e) { o.end = e; free = e + beat * 4; }
+  /* 詰まった所では重みの小さいほうを外し、速すぎる連打は4つまでにする */
+  for (let i = 1; i < ev.length; i++) if (ev[i].t - ev[i - 1].t < gapMin - 0.004) { ev.splice(ev[i].q.w > ev[i - 1].q.w ? i - 1 : i, 1); i--; }
+  for (let i = 1, run = 1; i < ev.length; i++) { run = ev[i].t - ev[i - 1].t < 0.115 ? run + 1 : 1; if (run > 4) { ev.splice(i, 1); i--; run = 1; } }
+
+  /* 音の高さを左右の位置に、強い音の重なりを同時押しに、伸びる音を長押しにする */
+  const pitch = e => e.q.m ? e.q.mp : e.q.r * cR > e.q.hit * cD ? e.q.rp : 0;
+  const power = ev.filter(e => e.q.j === 0).map(e => e.q.hit + e.q.m * 0.6 + e.q.r * 0.3).sort((a, b) => b - a), cut = power[Math.floor(power.length * [0, 0.2, 0.42][lv])] ?? 1e9;
+  let free = 0, li = 0, out = ev.map((e, i) => {
+    const p = pitch(e); let x = e.q.s > e.q.k ? 4 : 1;
+    if (p) { const c = []; for (let z = i; z >= 0 && e.t - ev[z].t < 2.5 * beat; z--) if (!!ev[z].q.m === !!e.q.m && pitch(ev[z])) c.push(pitch(ev[z])); for (let z = i + 1; z < ev.length && ev[z].t - e.t < 2.5 * beat; z++) if (!!ev[z].q.m === !!e.q.m && pitch(ev[z])) c.push(pitch(ev[z])); const a = Math.min(...c), b = Math.max(...c); x = b - a < 1 ? 2.5 : 2.5 + (p - (a + b) / 2) / Math.max(b - a, 5) * 5; }
+    const o = { t: e.t, p: p || 60, x: clamp(x, 0, 5), key: e.key, end: 0, accent: lv > 0 && e.q.j === 0 && e.q.hit + e.q.m * 0.6 + e.q.r * 0.3 >= cut };
+    if (e.q.m && e.q.md >= Math.max(0.36, beat * 0.95) && e.t >= free) {
+      while (li < slots.length && slots[li].t <= e.t) li++;
+      let z = 0; for (let k = li; k < slots.length && slots[k].t <= e.t + Math.min(e.q.md + 0.03, 3); k++) if (slots[k].j % 2 === 0 || sub === 3) z = slots[k].t;
+      if (z - e.t > 0.3) { o.end = z; o.accent = false; free = z + beat * [1, 0.9, 0.45][lv]; }
     }
-    out.push(o);
+    return o;
   });
-  /* 長押し中は片手になるので、間隔をあける */
   let h = null, last = -9;
-  out = out.filter(o => { if (h && o.t <= h.end + 0.12) { if (o.t - last < [1, 0.34, 0.2][lv]) return false; } last = o.t; if (o.end) h = o; return true; });
-  return assign(out, lv, Math.round(s.an.bpm * 10) + lv * 131);
+  out = out.filter(o => { if (h && o.t <= h.end + 0.12) { if (o.t - last < [9, 0.34, 0.2][lv]) return false; } last = o.t; if (o.end) h = o; return true; });
+  return assign(out, lv, Math.round(bpm * 10) + lv * 131);
 }
 
 /* ========== 音づくり ==========
@@ -724,18 +909,26 @@ const store = async (mode, fn) => { const d = await db(); try { return await new
 function toSong(r) {
   const h = [...r.id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7), [bg, col] = LOOK[h % LOOK.length];
   const s = { id: r.id, name: r.name, mood: '追加した曲', bpm: r.an.bpm, len: r.len, an: r.an, added: r.added, bg, col, rays: 9 + h % 11 };
-  s.lv = [0, 1, 2].map(l => clamp(Math.round(chartAuto(s, l).length / r.len * 2.4 - 1.6), 1, 20));
+  s.old = r.an.ver !== AN_VER;   /* 前の版の解析。遊ぶときに作り直す */
+  s.lv = s.old ? ['?', '?', '?'] : r.lv || [0, 1, 2].map(l => clamp(Math.round(chartAuto(s, l).length / r.len * 2.4 - 1.6), 1, 20));
   return s;
 }
 const decode = data => new Promise((ok, ng) => { const p = ac.decodeAudioData(data, ok, ng); if (p && p.catch) p.catch(ng); });
 async function loadSong(s) {
   const data = s.data || await store('readonly', (o, a) => a.get(s.id));
   const buf = await decode(data.slice(0));
+  if (s.old) {   /* 譜面が変わるので、前の自己ベストは消す */
+    const rec = { id: s.id, name: s.name, len: buf.duration, added: s.added, an: await analyze(buf, progress) };
+    const t = toSong(rec); rec.lv = t.lv; Object.assign(s, t);
+    for (const l of [0, 1, 2]) delete best[s.id + l]; save('mutsu.best.v2', best);
+    try { await store('readwrite', o => o.put(rec)); } catch (e) {}
+  }
   let pk = 0, pw = 0, n = 0;
   for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < d.length; i += 7) { pk = Math.max(pk, Math.abs(d[i])); pw += d[i] * d[i]; n++; } }
   buf.gainFix = Math.min(0.95 / (pk || 1), 0.22 / (Math.sqrt(pw / n) || 1));   /* 内蔵曲と同じくらいの音量に */
   return buf;
 }
+const progress = p => { $('wait').textContent = `音を聴き分けて譜面を作っています… ${Math.round(p * 100)}%`; };
 const note = t => { $('addMsg').textContent = t; };
 async function addSong(file) {
   if (!file || begin.busy) return;
@@ -751,9 +944,9 @@ async function addSong(file) {
     let buf; try { buf = await decode(data.slice(0)); } catch (e) { throw new Error('format'); }
     if (buf.duration < 15) throw new Error('short');
     if (buf.duration > 480) throw new Error('long');
-    const an = await analyze(buf, p => { $('wait').textContent = `譜面を作っています… ${Math.round(p * 100)}%`; });
+    const an = await analyze(buf, progress);
     const rec = { id, name: file.name.replace(/\.[^.]+$/, '').slice(0, 80) || '名前のない曲', len: buf.duration, an, added: (mine.find(m => m.id === id) || { added: Date.now() }).added };
-    const s = toSong(rec); s.data = data;
+    const s = toSong(rec); rec.lv = s.lv; s.data = data;
     if (chartAuto(s, 0).length < 5) throw new Error('quiet');
     let i = mine.findIndex(m => m.id === id);
     if (i < 0) i = mine.push(s) - 1; else mine[i] = s;
@@ -1112,7 +1305,7 @@ function menu() {
     return `<button data-i="${i}" aria-pressed="${i === cfg.song}">${burst(s)}<div><b>${esc(s.name)}</b><span>${s.mood}　BPM ${Math.round(s.bpm)}　${Math.floor(l / 60)}:${String(l % 60).padStart(2, '0')}</span></div><span class="best">${b ? 'ベスト<br>' + b.toLocaleString('ja-JP') : '未プレイ'}</span></button>`; }).join('');
   const s = current();
   $('delBtn').hidden = !s.an; $('delBtn').dataset.id = ''; $('delBtn').textContent = 'この曲を削除';
-  $('levels').innerHTML = LEVELS.map((n, i) => `<button data-i="${i}" aria-pressed="${i === cfg.lv}" aria-label="${n} レベル${s.lv[i]}" style="--c:${['#6fe3a8', '#62cdfa', '#ff8fb8'][i]}"><small>${s.lv[i]}</small>${n}</button>`).join('');
+  $('levels').innerHTML = LEVELS.map((n, i) => `<button data-i="${i}" aria-pressed="${i === cfg.lv}" aria-label="${n} レベル${s.old ? '未計算' : s.lv[i]}" style="--c:${['#6fe3a8', '#62cdfa', '#ff8fb8'][i]}"><small>${s.lv[i]}</small>${n}</button>`).join('');
   $('jacket').innerHTML = burst(s);
   $('go').textContent = cfg.auto ? 'お手本を見る' : 'はじめる';
 }
