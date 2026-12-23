@@ -258,7 +258,10 @@ function chart(s, lv) {
     const room = 0.17;
     const accent = lv === 1 ? e.s % (e.sec === 'C' ? 16 : 32) === 0
       : lv === 2 && e.s % (e.sec === 'C' ? 4 : 8) === 0;
-    if (accent && !held && !isHold && gap >= room && nextGap >= room) { notes.push({ t, lane: 5 - l, end: 0 }); use[5 - l]++; }
+    if (accent && !held && !isHold && gap >= room && nextGap >= room) {
+      const pair = l === 2 ? 4 : l === 3 ? 1 : 5 - l;   /* 隣り合うと1つに見えるので、必ず1レーン以上あける */
+      notes.push({ t, lane: pair, end: 0 }); use[pair]++;
+    }
     if (isHold) held = n;
     L = l; pp = e.p; pt = t;
   });
@@ -450,8 +453,8 @@ const sheet = (w, h, k = R) => { const c = document.createElement('canvas'); c.w
 
 /* ノーツ1個: 白いふち、両端に色、中央は明るく */
 function noteSprite(col, deep) {
-  const w = lw, h = nh, [s, c] = sheet(w + PAD * 2, h + PAD * 2);
-  c.translate(PAD, PAD);
+  const w = lw * 0.9, h = nh, [s, c] = sheet(lw + PAD * 2, h + PAD * 2);
+  c.translate(PAD + lw * 0.05, PAD);   /* 左右にすき間をあける */
   c.shadowColor = col; c.shadowBlur = 10 * R; c.fillStyle = '#ffffff'; rr(c, 2, 0, w - 4, h, h * 0.4); c.fill(); c.shadowBlur = 0;
   const b = Math.max(2, h * 0.1), gr = c.createLinearGradient(0, 0, w, 0);
   [[0, deep], [0.16, col], [0.36, '#ffffff'], [0.64, '#ffffff'], [0.84, col], [1, deep]].forEach(([p, q]) => gr.addColorStop(p, q));
