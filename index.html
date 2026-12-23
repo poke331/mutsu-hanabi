@@ -86,7 +86,7 @@ input[type=checkbox]{width:26px;height:26px;accent-color:var(--coral)}
     <div id="songs" role="group" aria-label="曲"></div>
     <div id="levels" role="group" aria-label="難易度"></div>
     <div class="set">
-      <label>ノーツの速さ<input type="range" id="speed" min="1" max="10" step="0.5"><output id="speedO"></output></label>
+      <label>ノーツの速さ<input type="range" id="speed" min="1" max="20" step="0.5"><output id="speedO"></output></label>
       <label>判定の補正<input type="range" id="offset" min="-150" max="150" step="5"><output id="offsetO"></output></label>
       <label>曲の音量<input type="range" id="music" min="0" max="100" step="5"><output id="musicO"></output></label>
       <label>タップ音<input type="range" id="tap" min="0" max="100" step="5"><output id="tapO"></output></label>
@@ -126,7 +126,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
    ch: 小節ごとのコード(度数) */
 const MAJOR = [0, 2, 4, 5, 7, 9, 11], MINOR = [0, 2, 3, 5, 7, 8, 10];
 const SONGS = [
-  { id: 'yusuzumi', name: '夕涼み', mood: 'ゆったり', bpm: 112, root: 55, scale: MAJOR, lead: 'flute', lv: [1, 4, 7], col: '#7fd6e0', rays: 10,
+  { id: 'yusuzumi', name: '夕涼み', mood: 'ゆったり', bpm: 112, root: 55, scale: MAJOR, lead: 'flute', lv: [3, 6, 9], col: '#7fd6e0', rays: 10,
     order: ['I', 'A1', 'A2', 'B', 'C1', 'C2', 'B', 'C1', 'C2', 'O'],
     secs: {
       I: { ch: [0, 5, 3, 4], m: ['7...b...9...b...', '5...9...7...9...', '3...7...5...a...', '4...8...b...8...'] },
@@ -136,7 +136,7 @@ const SONGS = [
       C1: { ch: [3, 4, 2, 5], m: ['c---c-b-c---e---', 'd---b---8-9-b---', 'b---9-b-9---7---', 'c-----b-9-------'] },
       C2: { ch: [3, 4, 0, 0], m: ['a---a-b-c---b-a-', 'b---8-a-b---d---', 'e-------c-b-9---', '7-------........'] },
       O: { ch: [3, 4, 0, 0], m: ['c---b---a---c---', 'b---a---8---6---', '7-----------....', '................'] } } },
-  { id: 'ramune', name: 'ラムネ通り', mood: 'はずむ', bpm: 140, root: 58, scale: MAJOR, lead: 'square', lv: [2, 5, 9], col: '#ffe2a0', rays: 14,
+  { id: 'ramune', name: 'ラムネ通り', mood: 'はずむ', bpm: 140, root: 58, scale: MAJOR, lead: 'square', lv: [4, 8, 12], col: '#ffe2a0', rays: 14,
     order: ['I', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'B2', 'C1', 'C2', 'O'],
     secs: {
       I: { ch: [0, 4, 5, 3], m: ['7...9...b...9...', '8...b...8...6...', '9...7...9...c...', 'a...a.a.c.b.a.8.'] },
@@ -147,7 +147,7 @@ const SONGS = [
       C1: { ch: [3, 4, 2, 5], m: ['e..c..a.c.d.e...', 'd..b..8.b.c.d...', 'b..9..7.9.b.d...', 'c..c..b.c-------'] },
       C2: { ch: [3, 4, 0, 0], m: ['e..c..a.c.d.e...', 'd..b..d.e...d...', 'b..9..b.e...d.b.', 'e-------........'] },
       O: { ch: [3, 4, 0, 0], m: ['a...a.a.c...a...', 'b...b.b.d...b...', 'e-----------....', '................'] } } },
-  { id: 'senrin', name: '千輪菊', mood: 'はげしい', bpm: 172, root: 57, scale: MINOR, lead: 'saw', lv: [3, 7, 11], col: '#ff6b57', rays: 20,
+  { id: 'senrin', name: '千輪菊', mood: 'はげしい', bpm: 172, root: 57, scale: MINOR, lead: 'saw', lv: [5, 10, 15], col: '#ff6b57', rays: 20,
     order: ['I', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'A1', 'B2', 'C1', 'C2', 'O'],
     secs: {
       I: { ch: [0, 5, 2, 6], m: ['7...7...9...7...', 'c...9...7...9...', 'b...9...b...d...', '8...a...d.d.d.d.'] },
@@ -181,41 +181,47 @@ function melody(s) {
   return out;
 }
 
+const ARP = [0, 2, 4, 2];
+/* 16分音符を入れる位置。曲の音と「むずかしい」の譜面で共用する */
+function sixteenths(s, key, b) {
+  const k = key[0], fast = s.bpm > 150;
+  if (k === 'A') return b % 2 ? (fast ? [15] : [7, 15]) : [];
+  if (k === 'B') return b === 3 ? [13, 15] : fast ? [7] : [3, 11];
+  if (k === 'C') return b === 3 ? [7, 13, 15] : fast ? (b % 2 ? [7, 15] : [7]) : [3, 7, 11];
+  return [];
+}
+
 /* ========== 譜面づくり ==========
    メロディの音の並びからノーツを選び、音の高低に沿ってレーンを割り当てる */
 function chart(s, lv) {
   const sp = 15 / s.bpm, mel = melody(s);
-  let ev = [];
-  if (lv === 0) ev = mel.filter(e => e.s % 4 === 0).map(e => ({ ...e, dur: 1 }));
-  else ev = mel.map(e => ({ ...e }));
+  let ev = mel.map(e => lv ? { ...e } : { ...e, dur: 1 });
 
-  if (lv === 2) {
-    /* むずかしい: 伴奏の8分音符と、フィルインの16分音符を足す */
+  if (lv > 0) {
+    /* 伴奏の8分音符と、むずかしいでは16分音符も足す */
     const extra = [];
     s.order.forEach((key, si) => {
       if (key === 'I' || key === 'O') return;
-      const sc = s.secs[key];
+      const sc = s.secs[key], add = (at, b, i) => extra.push({ s: at, dur: 1, p: sc.ch[b] + 7 + ARP[i >> 1 & 3] + (i & 1), sec: key[0], bar: b });
       for (let b = 0; b < 4; b++) {
         const st = (si * 4 + b) * 16;
-        if (key[0] === 'A' && b % 2 === 0) continue;
-        for (let i = 0; i < 16; i += 2) {
-          const at = st + i;
-          const near = mel.some(e => Math.abs(e.s - at) < 2);
-          const hold = mel.find(e => e.dur >= 6 && at > e.s && at < e.s + e.dur);
-          if (near || (hold && ((at - hold.s) % 4 || at > hold.s + hold.dur - 3))) continue;
-          extra.push({ s: at, dur: 1, p: sc.ch[b] + 7 + [0, 2, 4, 2][(i / 2) % 4], sec: key[0], bar: b });
-        }
-        const busy = mel.some(e => e.dur >= 6 && e.s + e.dur > st + 11 && e.s < st + 16);
-        if (b === 3 && s.bpm < 150 && key[0] !== 'A' && !busy)
-          for (let i = 12; i < 16; i++)
-            if (![...mel, ...extra].some(e => e.s === st + i)) extra.push({ s: st + i, dur: 1, p: 7 + i % 4, sec: key[0], bar: b });
+        const holdAt = at => mel.find(e => e.dur >= 6 && at > e.s && at <= e.s + e.dur);
+        if (lv === 2 || key[0] !== 'A' || b % 2)
+          for (let i = 0; i < 16; i += 2) {
+            const at = st + i, hold = holdAt(at), beat = lv === 2 && s.bpm < 150 ? 2 : 4;
+            if (mel.some(e => Math.abs(e.s - at) < (lv === 2 ? 1 : 2))) continue;
+            if (hold && ((at - hold.s) % beat || at > hold.s + hold.dur - 3)) continue;
+            add(at, b, i);
+          }
+        if (lv === 2) for (const i of sixteenths(s, key, b))
+          if (!holdAt(st + i) && !mel.some(e => e.s === st + i)) add(st + i, b, i);
       }
     });
     ev = ev.concat(extra).sort((a, b) => a.s - b.s);
   }
 
   /* 間隔が詰まりすぎた音を間引く */
-  const gapMin = [0.42, 0.2, 0.09][lv];
+  const gapMin = [0.26, 0.17, 0.08][lv];
   let last = -9;
   ev = ev.filter(e => { const t = e.s * sp; if (t - last < gapMin - 1e-6) return false; last = t; return true; });
 
@@ -244,10 +250,10 @@ function chart(s, lv) {
     const isHold = lv > 0 && e.dur >= 6 && !held;
     const n = { t, lane: l, end: isHold ? t + (e.dur - 1) * sp : 0 };
     notes.push(n);
-    /* 強拍の同時押し */
-    const room = lv === 2 ? 0.17 : 0.3;
-    const accent = lv === 1 ? e.sec === 'C' && e.s % 32 === 0
-      : lv === 2 && (e.sec === 'C' ? e.s % 8 === 0 : e.s % 16 === 0);
+    /* 強拍の同時押し(長押し中は足さず、同時に押すのは最大2つまで) */
+    const room = 0.17;
+    const accent = lv === 1 ? e.s % (e.sec === 'C' ? 16 : 32) === 0
+      : lv === 2 && e.s % (e.sec === 'C' ? 4 : 8) === 0;
     if (accent && !held && !isHold && gap >= room && nextGap >= room) { notes.push({ t, lane: 5 - l, end: 0 }); use[5 - l]++; }
     if (isHold) held = n;
     L = l; pp = e.p; pt = t;
@@ -349,6 +355,10 @@ async function renderSong(s, onProgress) {
       /* アルペジオ */
       if (k !== 'I') for (let i = 0; i < 16; i += 2)
         pluck('triangle', hz(midi(s, ch + 7 + [0, 2, 4, 2][(i / 2) % 4]) + (k === 'C' ? 12 : 0)), t0 + i * sp, 1, i % 4 ? arpR : arpL, 0.28);
+      for (const i of sixteenths(s, key, b)) {
+        pluck('triangle', hz(midi(s, ch + 8 + ARP[i >> 1 & 3]) + (k === 'C' ? 12 : 0)), t0 + i * sp, 0.9, arpL, 0.16);
+        hat(t0 + i * sp, 0.2);
+      }
       /* 太鼓 */
       const fill = b === 3 && k !== 'I' && k !== 'O';
       const kp = k === 'C' || k === 'I' ? [0, 4, 8, 12] : k === 'B' ? [0, 6, 8] : [0, 8, 10];
@@ -403,7 +413,7 @@ function playTap() {
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const cfg = { song: 0, lv: 0, speed: 5, offset: 0, music: 80, tap: 50, auto: false, ...load('mutsu.cfg', {}) };
-const best = load('mutsu.best', {});
+const best = load('mutsu.best.v2', {});
 function applyVolume() { if (ac) { musicGain.gain.value = cfg.music / 100; tapGain.gain.value = cfg.tap / 100; } }
 
 /* ========== 描画の準備 ========== */
@@ -678,7 +688,8 @@ function draw(T) {
   const cx = W / 2, u = clamp(fw / 8, 38, 88);
   g.textAlign = 'center'; g.textBaseline = 'alphabetic';
   if (G.combo > 2) {
-    g.fillStyle = '#ffffff'; g.globalAlpha = 0.5; g.font = `${u}px ${DISP}`; g.fillText(G.combo, cx, H * 0.36);
+    const ap = !(G.cnt[1] + G.cnt[2] + G.cnt[3]);   /* すべてPERFECTの間は金色 */
+    g.fillStyle = ap ? '#ffc62e' : '#ffffff'; g.globalAlpha = ap ? 0.85 : 0.5; g.font = `${u}px ${DISP}`; g.fillText(G.combo, cx, H * 0.36);
     g.font = `700 ${u * 0.24}px "Zen Kaku Gothic New",sans-serif`; g.fillText('コンボ', cx, H * 0.36 + u * 0.36);
   }
   g.globalAlpha = 1;
@@ -762,7 +773,7 @@ function finish() {
   if (G.auto) news.push('お手本のため記録なし');
   else {
     if (c[0] === G.total) news.push('すべてPERFECT！'); else if (!c[3]) news.push('フルコンボ！');
-    if (v > old) { best[key] = v; save('mutsu.best', best); news.push('自己ベスト更新'); }
+    if (v > old) { best[key] = v; save('mutsu.best.v2', best); news.push('自己ベスト更新'); }
   }
   $('rNote').textContent = news.join('　');
   $('rows').innerHTML = WORD.map((w, i) => `<div class="row"><span>${w}</span><i><u style="width:${c[i] / G.total * 100}%;background:${WC[i]}"></u></i><span>${c[i]}</span></div>`).join('')
