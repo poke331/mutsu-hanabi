@@ -51,6 +51,8 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--pink);outline-o
 #delBtn{font-size:15px;color:#b3261e}
 #addMsg{flex:1 1 100%;margin:0;font-size:14px;color:#3d5a72}
 #addMsg:empty{display:none}
+#sizeP{display:block;position:static;width:100%;height:118px;border-radius:14px}
+#sizeP[hidden]{display:none}
 #levels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 #levels button{padding:8px 4px;line-height:1.2;border-radius:16px;font-size:14px;background:#f3f4fb;border:3px solid transparent}
 #levels small{display:grid;place-items:center;width:46px;height:46px;margin:0 auto 4px;border-radius:50%;font-size:21px;font-weight:800;color:#1c1c3c;background:var(--c)}
@@ -94,7 +96,7 @@ input[type=checkbox]{width:26px;height:26px;accent-color:#00a3b0}
   <header>
     <h1>六つ花火</h1>
     <div id="jacket"></div>
-    <p>ノーツが光る線に重なった瞬間に、そのレーンをタップ。隣のレーンでも取れます。黄色は同時押し、緑の長いノーツは終わりまで押し続けます。キーボードなら S D F J K L。</p>
+    <p>ノーツが光る線に重なった瞬間に、そのレーンをタップ。隣のレーンでも取れます。黄色は同時押し、緑の長いノーツは終わりまで押し続け、曲がっていたら指でなぞります。ピンクの矢印は、触れてそのまま弾くフリック。キーボードなら S D F J K L（弾く・なぞるは不要）。</p>
   </header>
   <section id="panel">
     <div id="songs" role="group" aria-label="曲"></div>
@@ -106,6 +108,8 @@ input[type=checkbox]{width:26px;height:26px;accent-color:#00a3b0}
     <div id="levels" role="group" aria-label="難易度"></div>
     <div class="set">
       <label>ノーツの速さ<input type="range" id="speed" min="1" max="20" step="0.5"><output id="speedO"></output></label>
+      <label>ノーツの大きさ<input type="range" id="size" min="60" max="200" step="10"><output id="sizeO"></output></label>
+      <canvas id="sizeP" hidden aria-hidden="true"></canvas>
       <label>判定の補正<input type="range" id="offset" min="-150" max="150" step="5"><output id="offsetO"></output></label>
       <label>曲の音量<input type="range" id="music" min="0" max="100" step="5"><output id="musicO"></output></label>
       <label>タップ音<input type="range" id="tap" min="0" max="100" step="5"><output id="tapO"></output></label>
@@ -215,7 +219,7 @@ function sixteenths(s, key, b) {
 function chart(s, lv) {
   if (s.an) return chartAuto(s, lv);
   const sp = 15 / s.bpm, mel = melody(s);
-  let ev = mel.map(e => lv ? { ...e } : { ...e, dur: 1 });
+  let ev = mel.map(e => ({ ...e, mel: true }));
 
   if (lv > 0) {
     /* 伴奏の8分音符と、むずかしいでは16分音符も足す */
@@ -240,10 +244,83 @@ function chart(s, lv) {
     ev = ev.concat(extra).sort((a, b) => a.s - b.s);
   }
 
-  return assign(ev.map(e => ({
-    t: e.s * sp, p: e.p, end: e.dur >= 6 ? (e.s + e.dur - 1) * sp : 0,
+  return decorate(assign(ev.map(e => ({
+    t: e.s * sp, p: e.p, mel: e.mel, win: Math.floor(e.s / 64), end: e.dur >= 6 ? (e.s + e.dur - 1) * sp : 0,
     accent: lv === 1 ? e.s % (e.sec === 'C' ? 16 : 32) === 0 : lv === 2 && e.s % (e.sec === 'C' ? 4 : 8) === 0
-  })), lv, s.bpm * 7 + lv * 131);
+  })), lv, s.bpm * 7 + lv * 131), lv, sp * 4);
+}
+
+/* 並んだノーツの一部を、スライド(なぞる長押し)とフリック(弾く)に変える。
+   path: 通り道 [{t, l}]。同時に使う指は、これまでどおり2本まで */
+function decorate(notes, lv, beat) {
+  const RATE = [4, 7, 10][lv], step1 = (a, b, dt) => { const m = Math.max(1, Math.round(RATE * dt)); return a + clamp(b - a, -m, m); };
+  const gone = new Set(), holds = notes.filter(n => n.end);
+  /* 長押しを、左右に動くスライドへ(3つに1つはまっすぐのまま残す) */
+  for (const n of holds) {
+    const dur = n.end - n.t, near = notes.filter(m => m !== n && m.t > n.t - 0.2 && m.t < n.end + 0.2);
+    if (dur < Math.max(0.4, beat * 0.9) || (n.lane * 5 + Math.round(dur / beat * 4)) % 3 === 2) continue;
+    let lo = 0, hi = 5;
+    if (near.length) { if (n.lane < 3) hi = Math.min(2, ...near.map(m => m.lane - 2)); else lo = Math.max(3, ...near.map(m => m.lane + 2)); }
+    if (hi - lo < 1 || n.lane < lo || n.lane > hi) continue;
+    const k = lv ? clamp(Math.round(dur / beat), 1, 6) : 1, far = n.lane - lo > hi - n.lane ? Math.max(lo, n.lane - 3) : Math.min(hi, n.lane + 3), path = [{ t: n.t, l: n.lane }];
+    for (let i = 1; i <= k; i++) path.push({ t: n.t + dur * i / k, l: step1(path[i - 1].l, i % 2 ? far : n.lane, dur / k) });
+    n.path = path;
+  }
+  /* 続いて動くメロディを1本のスライドへ。4小節に1つまで */
+  const gs = []; for (const n of notes) { const q = gs[gs.length - 1]; if (q && q.t === n.t) q.ns.push(n); else gs.push({ t: n.t, ns: [n] }); }
+  const free = q => q.ns.every(n => !n.end) && holds.every(h => h.end + 0.15 < q.t || h.t > q.t + 0.15), most = [3, 5, 7][lv], picks = new Map();
+  for (let i = 0; i < gs.length; i++) for (let j = i; j < gs.length && j - i < most; j++) {
+    const q = gs[j], gap = j > i ? q.t - gs[j - 1].t : 0.2;
+    if (!q.ns[0].src.mel || !free(q) || (lv < 2 && q.ns.length > 1) || gap < 0.14 || gap > Math.min(0.65, beat * 1.1)) break;
+    const span = q.t - gs[i].t; if (span > 2.2) break;
+    if (j - i < 2 || span < 0.45) continue;
+    let mv = 0; for (let z = i + 1; z <= j; z++) if (gs[z].ns[0].src.p !== gs[z - 1].ns[0].src.p) mv++;
+    const w = gs[i].ns[0].src.win, v = Math.min(span, 1.4) + 0.5 * mv / (j - i) - (gs[i].ns.length > 1 ? 0.2 : 0), b = picks.get(w);
+    if (!b || v > b.v + 1e-6) picks.set(w, { v, i, j });
+  }
+  let till = -9;
+  for (const { i, j } of picks.values()) {
+    if (gs[i].t < till + 0.3) continue;
+    const n = gs[i].ns[0], path = [{ t: n.t, l: n.lane }];
+    for (let z = i + 1; z <= j; z++) {
+      const a = gs[z].ns[0], dp = a.src.p - gs[z - 1].ns[0].src.p, l = path[path.length - 1].l;
+      let to = l + Math.sign(dp) * (Math.abs(dp) > 2 ? 2 : 1); if (to < 0 || to > 5) to = l - Math.sign(dp);
+      path.push({ t: gs[z].t, l: clamp(step1(l, to, gs[z].t - gs[z - 1].t), 0, 5) }); gone.add(a);
+      /* 同時押しだった所は、もう片方の手のタップとして残す */
+      const b = gs[z].ns[1]; if (b) { const c = path[path.length - 1].l; if (Math.abs(b.lane - c) < 2 || Math.abs(b.lane - l) < 2) b.lane = Math.max(c, l) < 3 ? 5 : Math.min(c, l) > 2 ? 0 : 5 - c > c ? 5 : 0; if (Math.abs(b.lane - c) < 2) gone.add(b); }
+    }
+    /* 動きが小さすぎるときは、音程の向かう側へ大きく流して折り返す */
+    const ls = path.map(p => p.l);
+    if (Math.max(...ls) - Math.min(...ls) < 2) {
+      let d = Math.sign(gs[j].ns[0].src.p - n.src.p) || (n.lane < 3 ? 1 : -1); if ((d > 0 ? 5 - n.lane : n.lane) < 2) d = -d;
+      for (let z = 1; z < path.length; z++) { const l = path[z - 1].l; if (l + d < 0 || l + d > 5) d = -d; path[z].l = clamp(step1(l, l + d * 2, path[z].t - path[z - 1].t), 0, 5); }
+    }
+    n.path = path; n.end = till = gs[j].t;
+  }
+  const out = notes.filter(n => !gone.has(n)).sort((a, b) => a.t - b.t); let last = -99;
+  /* 長押し・スライドのすぐ隣に来たノーツは、見やすいように離す */
+  for (const n of out) {
+    if (n.end) continue;
+    const u = out.filter(h => h !== n && ((h.end && h.t < n.t && h.end > n.t - 0.05) || h.t === n.t)).map(h => slideAt(h, n.t));
+    if (u.some(x => Math.abs(x - n.lane) < 2)) n.lane = [0, 1, 2, 3, 4, 5].filter(l => u.every(x => Math.abs(x - l) >= 2)).sort((a, b) => Math.abs(a - n.lane) - Math.abs(b - n.lane))[0] ?? n.lane;
+  }
+  /* 区切りの音をフリックへ: 次の音まで間がある所だけ */
+  for (let i = 0; i < out.length; i++) {
+    const n = out[i], pair = out[i + 1] && out[i + 1].t === n.t ? out[i + 1] : null, nx = out[i + (pair ? 2 : 1)], pv = out[i - 1];
+    if (pair) i++;
+    const busy = out.some(h => h.end && h !== n && h.t <= n.t + 0.05 && h.end > n.t - 0.1);
+    if (n.end || (pair && pair.end) || (busy && lv < 2) || (pair && lv < 2)) continue;
+    if ((nx ? nx.t - n.t : 9) < [0.6, 0.32, 0.27][lv] || (pv && n.t - pv.t < 0.14) || n.t - last < [15, 7, 3.5][lv] * beat) continue;
+    n.flick = true; if (pair) pair.flick = true; last = n.t;
+  }
+  return out;
+}
+/* スライドの、時刻 t での左右の位置(レーンの中央=整数) */
+function slideAt(n, t) {
+  const p = n.path; if (!p) return n.lane;
+  let i = 1; while (i < p.length - 1 && t > p[i].t) i++;
+  const a = p[i - 1], b = p[i], q = clamp((t - a.t) / (b.t - a.t), 0, 1);
+  return a.l + (b.l - a.l) * q * q * (3 - 2 * q);
 }
 
 /* 音の並びにレーンを割り当てる。ev: 時刻 t・高さ p・長押しの終わり end・強拍 accent */
@@ -278,13 +355,13 @@ function assign(ev, lv, seed) {
     rep = l === L ? rep + 1 : 0; use[l]++;
     if (e.key !== undefined && !memo.has(e.key)) memo.set(e.key, l);
     const isHold = (lv > 0 || e.x !== undefined) && e.end > 0 && !held;
-    const n = { t, lane: l, end: isHold ? e.end : 0 };
+    const n = { t, lane: l, end: isHold ? e.end : 0, src: e };
     notes.push(n);
     /* 強拍の同時押し(長押し中は足さず、同時に押すのは最大2つまで) */
     const room = auto ? 0.15 : 0.17; L2 = -1;
     if (e.accent && !held && !isHold && gap >= room && nextGap >= room) {
       const pair = l === 2 ? 4 : l === 3 ? 1 : 5 - l;   /* 隣り合うと1つに見えるので、必ず1レーン以上あける */
-      notes.push({ t, lane: pair, end: 0 }); use[pair]++; L2 = pair;
+      notes.push({ t, lane: pair, end: 0, src: e }); use[pair]++; L2 = pair;
     }
     if (isHold) held = n;
     L = l; pp = e.p; pt = t;
@@ -630,7 +707,7 @@ function chartAuto(s, lv) {
     const g = of[i], dur = b.length / sub * beat, room = Math.round(dens * dur * clamp(smooth[i] / base, 0.6, 1.2)), pick = [];
     for (const q of g.q.filter(q => q.ok && q.w > 0).sort((x, y) => y.w - x.w || x.i - y.i)) {
       if (pick.length >= room) break;
-      const t = b[q.i].t; if (t > 0.05 && t < s.len - 1.2 && pick.every(z => Math.abs(z.t - t) >= gapMin - 0.004)) pick.push({ t, q, g, key: g.id * 100 + q.i });
+      const t = b[q.i].t; if (t > 0.05 && t < s.len - 1.2 && pick.every(z => Math.abs(z.t - t) >= gapMin - 0.004)) pick.push({ t, q, g, q0: b[q.i], key: g.id * 100 + q.i });
     }
     ev.push(...pick);
   });
@@ -645,7 +722,7 @@ function chartAuto(s, lv) {
   let free = 0, li = 0, out = ev.map((e, i) => {
     const p = pitch(e); let x = e.q.s > e.q.k ? 4 : 1;
     if (p) { const c = []; for (let z = i; z >= 0 && e.t - ev[z].t < 2.5 * beat; z--) if (!!ev[z].q.m === !!e.q.m && pitch(ev[z])) c.push(pitch(ev[z])); for (let z = i + 1; z < ev.length && ev[z].t - e.t < 2.5 * beat; z++) if (!!ev[z].q.m === !!e.q.m && pitch(ev[z])) c.push(pitch(ev[z])); const a = Math.min(...c), b = Math.max(...c); x = b - a < 1 ? 2.5 : 2.5 + (p - (a + b) / 2) / Math.max(b - a, 5) * 5; }
-    const o = { t: e.t, p: p || 60, x: clamp(x, 0, 5), key: e.key, end: 0, accent: lv > 0 && e.q.j === 0 && e.q.hit + e.q.m * 0.6 + e.q.r * 0.3 >= cut };
+    const o = { t: e.t, p: p || 60, x: clamp(x, 0, 5), key: e.key, end: 0, mel: p > 0, win: Math.floor(e.q0.beat / 16), accent: lv > 0 && e.q.j === 0 && e.q.hit + e.q.m * 0.6 + e.q.r * 0.3 >= cut };
     if (e.q.m && e.q.md >= Math.max(0.36, beat * 0.95) && e.t >= free) {
       while (li < slots.length && slots[li].t <= e.t) li++;
       let z = 0; for (let k = li; k < slots.length && slots[k].t <= e.t + Math.min(e.q.md + 0.03, 3); k++) if (slots[k].j % 2 === 0 || sub === 3) z = slots[k].t;
@@ -655,7 +732,7 @@ function chartAuto(s, lv) {
   });
   let h = null, last = -9;
   out = out.filter(o => { if (h && o.t <= h.end + 0.12) { if (o.t - last < [9, 0.34, 0.2][lv]) return false; } last = o.t; if (o.end) h = o; return true; });
-  return assign(out, lv, Math.round(bpm * 10) + lv * 131);
+  return decorate(assign(out, lv, Math.round(bpm * 10) + lv * 131), lv, beat);
 }
 
 /* ========== 音づくり ==========
@@ -809,26 +886,26 @@ function playTap() {
 /* ========== 設定と記録 ========== */
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-const cfg = { song: 0, lv: 0, speed: 5, offset: 0, music: 80, tap: 50, auto: false, ...load('mutsu.cfg', {}) };
+const cfg = { song: 0, lv: 0, speed: 5, size: 100, offset: 0, music: 80, tap: 50, auto: false, ...load('mutsu.cfg', {}) };
 const best = load('mutsu.best.v2', {});
 function applyVolume() { if (ac) { musicGain.gain.value = cfg.music / 100; tapGain.gain.value = cfg.tap / 100; } }
 
 /* ========== 描画の準備 ==========
    レーンは奥(上)から手前(下)へ広がる台形。s=1 が判定ラインの位置と大きさ */
 const cv = $('cv'), g = cv.getContext('2d', { alpha: false });
-const CYAN = '#35d3ff', GREEN = '#3fe3a0', GOLD = '#ffcf33';
-const colorOf = n => n.end ? GREEN : n.two ? GOLD : CYAN;
+const CYAN = '#35d3ff', GREEN = '#3fe3a0', GOLD = '#ffcf33', PINK = '#ff5c9d';
+const colorOf = n => n.end ? GREEN : n.flick ? PINK : n.two ? GOLD : CYAN;
 const KEYS = ['S', 'D', 'F', 'J', 'K', 'L'];
 const FONT = '"M PLUS Rounded 1c","Hiragino Maru Gothic ProN",sans-serif';
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), mouse = matchMedia('(pointer: fine)');
 const BG = '#24224a', PAD = 12;
-let W, H, R, fw, lw, ly, vy, sEnd, nh, stage, sprites;
+let W, H, R, fw, lw, ly, vy, sEnd, nh, nw, stage, sprites;
 
 const depth = p => Math.exp(2.62 * (p - 1));             /* 進み具合(0〜1)を遠近の大きさに直す */
 const yAt = s => vy + s * (ly - vy);
 const xAt = (u, s) => W / 2 + (u - 3) * lw * s;          /* u: レーンの境目 0〜6 */
 /* 触れた位置からレーンを求める。手前ほどレーンが広いことも考える */
-const laneAt = (x, y) => clamp(Math.floor((x - W / 2) / (lw * clamp((y - vy) / (ly - vy), 0.8, sEnd)) + 3), 0, 5);
+const spot = (x, y) => (x - W / 2) / (lw * clamp((y - vy) / (ly - vy), 0.8, sEnd)) + 3, laneAt = (x, y) => clamp(Math.floor(spot(x, y)), 0, 5);
 
 const rr = (c, x, y, w, h, r) => {
   r = Math.min(r, w / 2, h / 2);
@@ -843,8 +920,8 @@ const sheet = (w, h, k = R) => { const c = document.createElement('canvas'); c.w
 
 /* ノーツ1個: 白いふち、両端に色、中央は明るく */
 function noteSprite(col, deep) {
-  const w = lw * 0.9, h = nh, [s, c] = sheet(lw + PAD * 2, h + PAD * 2);
-  c.translate(PAD + lw * 0.05, PAD);   /* 左右にすき間をあける */
+  const w = nw, h = nh, [s, c] = sheet(w + PAD * 2, h + PAD * 2);
+  c.translate(PAD, PAD);
   c.shadowColor = col; c.shadowBlur = 10 * R; c.fillStyle = '#ffffff'; rr(c, 2, 0, w - 4, h, h * 0.4); c.fill(); c.shadowBlur = 0;
   const b = Math.max(2, h * 0.1), gr = c.createLinearGradient(0, 0, w, 0);
   [[0, deep], [0.16, col], [0.36, '#ffffff'], [0.64, '#ffffff'], [0.84, col], [1, deep]].forEach(([p, q]) => gr.addColorStop(p, q));
@@ -861,7 +938,7 @@ function layout() {
   W = innerWidth; H = innerHeight; R = Math.min(devicePixelRatio || 1, 2);
   cv.width = W * R; cv.height = H * R;
   ly = H * (W > H ? 0.79 : 0.8); vy = -H * 0.06; sEnd = (H - vy) / (ly - vy);
-  fw = Math.min(W * (W > H ? 0.84 : 0.94), H * 1.25); lw = fw / 6; nh = clamp(lw * 0.3, 18, 44);
+  fw = Math.min(W * (W > H ? 0.84 : 0.94), H * 1.25); lw = fw / 6; nh = clamp(lw * 0.3, 18, 44) * cfg.size / 100; nw = lw * Math.min(1.15, 0.9 * cfg.size / 100);   /* 幅はとなりに重ならない所まで */
 
   let c; [stage, c] = sheet(W, H);
   c.fillStyle = BG; c.fillRect(0, 0, W, H);
@@ -879,7 +956,7 @@ function layout() {
   gr.addColorStop(0, '#46e0ff'); gr.addColorStop(0.5, '#c3b6ff'); gr.addColorStop(1, '#ff8fd0');
   c.fillStyle = gr;
   trap(c, 0, 6, 0.951, 0.957); c.fill(); trap(c, 0, 6, 1.043, 1.05); c.fill();
-  const q = clamp(nh * 0.26, 5, 10);
+  const q = clamp(lw * 0.08, 5, 10);
   for (let i = 0; i <= 6; i++) {
     const x = xAt(i, 1), y = yAt(1);
     c.fillStyle = '#ffffff'; c.beginPath(); c.moveTo(x, y - q); c.lineTo(x + q, y); c.lineTo(x, y + q); c.lineTo(x - q, y); c.fill();
@@ -888,7 +965,7 @@ function layout() {
     c.fillStyle = '#a9a6dd'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = `800 ${clamp(lw * 0.17, 13, 22)}px ${FONT}`;
     const s = (1.05 + sEnd) / 2; KEYS.forEach((k, i) => c.fillText(k, xAt(i + 0.5, s), yAt(s)));
   }
-  sprites = { [CYAN]: noteSprite(CYAN, '#0a86e0'), [GREEN]: noteSprite(GREEN, '#0aa873'), [GOLD]: noteSprite(GOLD, '#f08a00') };
+  sprites = { [CYAN]: noteSprite(CYAN, '#0a86e0'), [GREEN]: noteSprite(GREEN, '#0aa873'), [GOLD]: noteSprite(GOLD, '#f08a00'), [PINK]: noteSprite(PINK, '#d01c62') };
   if (!G) idle(); else if (!G.on) draw(G.T);
 }
 const idle = () => { g.setTransform(R, 0, 0, R, 0, 0); g.fillStyle = BG; g.fillRect(0, 0, W, H); };
@@ -910,7 +987,7 @@ function toSong(r) {
   const h = [...r.id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7), [bg, col] = LOOK[h % LOOK.length];
   const s = { id: r.id, name: r.name, mood: '追加した曲', bpm: r.an.bpm, len: r.len, an: r.an, added: r.added, bg, col, rays: 9 + h % 11 };
   s.old = r.an.ver !== AN_VER;   /* 前の版の解析。遊ぶときに作り直す */
-  s.lv = s.old ? ['?', '?', '?'] : r.lv || [0, 1, 2].map(l => clamp(Math.round(chartAuto(s, l).length / r.len * 2.4 - 1.6), 1, 20));
+  s.lv = s.old ? ['?', '?', '?'] : r.lv || [0, 1, 2].map(l => clamp(Math.round(chartAuto(s, l).reduce((a, n) => a + (n.path ? n.path.length : 1), 0) / r.len * 2.4 - 1.6), 1, 20));
   return s;
 }
 const decode = data => new Promise((ok, ng) => { const p = ac.decodeAudioData(data, ok, ng); if (p && p.catch) p.catch(ng); });
@@ -988,7 +1065,7 @@ async function begin() {
     notes.forEach((n, i) => { const m = notes[i + 1]; if (m && m.t === n.t) n.two = m.two = true; });
     G = { s, lv: cfg.lv, notes, auto: cfg.auto, lanes: [0, 1, 2, 3, 4, 5].map(l => notes.filter(n => n.lane === l)), idx: [0, 0, 0, 0, 0, 0],
       total: notes.reduce((a, n) => a + (n.end ? 2 : 1), 0), cnt: [0, 0, 0, 0], combo: 0, max: 0, sum: 0, devs: [],
-      down: [0, 0, 0, 0, 0, 0], hold: [null, null, null, null, null, null], flash: [-9, -9, -9, -9, -9, -9],
+      down: [0, 0, 0, 0, 0, 0], hold: [], pend: [], flash: [-9, -9, -9, -9, -9, -9],
       fx: [], word: null, on: false, T: -2, len: lengthOf(s) };
     show(null); $('pauseBtn').hidden = false;
     run(-2);
@@ -1018,11 +1095,11 @@ function sync() {
 const at = ts => ts / 1000 + G.base;
 const adj = () => cfg.offset / 1000;
 
-function judge(k, lane, dt, col = GREEN) {
+function judge(k, lane, dt, col = GREEN, up_ = false) {
   G.cnt[k]++; G.sum += WT[k];
   if (k < 3) {
     G.combo++; G.max = Math.max(G.max, G.combo);
-    if (!calm.matches) G.fx.push({ l: lane, t: G.T, c: col, k, r: G.combo * 1.7 });
+    if (!calm.matches) G.fx.push({ l: lane, t: G.T, c: col, k, up: up_, r: G.combo * 1.7 });
   } else G.combo = 0;
   G.word = { k, t: G.T, dt };
 }
@@ -1046,7 +1123,7 @@ function aim(l, t) {
   return Math.abs(t - n.t) <= WIN[2] ? { n, skip } : null;
 }
 
-function press(lane, ts) {
+function press(lane, ts, id) {
   if (!G || !G.on || G.auto) return;
   G.down[lane]++;
   playTap(); G.flash[lane] = G.T;
@@ -1061,21 +1138,43 @@ function press(lane, ts) {
     if (cost < top) { top = cost; hit = c; }
   }
   if (!hit) return;
-  const n = hit.n, dt = t - n.t, a = Math.abs(dt);
+  const n = hit.n, dt = t - n.t;
   if (hit.skip) miss(n.lane);
-  G.idx[n.lane]++; n.done = true; G.devs.push(dt);
-  judge(a <= WIN[0] ? 0 : a <= WIN[1] ? 1 : 2, n.lane, dt, colorOf(n));
-  if (n.end) { n.by = lane; G.hold[n.lane] = n; }   /* by: 実際に押しているレーン */
+  G.idx[n.lane]++; n.done = true; if (!n.flick || id === undefined) G.devs.push(dt);
+  /* フリックは、指が動いた時に決まる(キーボードは押すだけでよい) */
+  if (n.flick && id !== undefined) { G.pend.push({ n, id, dt, until: Math.max(n.t + WIN[2], t + 0.2) }); return; }
+  judge(grade(dt), n.lane, dt, colorOf(n), n.flick);
+  if (n.end) { n.by = lane; n.held = true; n.key = id === undefined; n.lost = null; G.hold.push(n); }   /* by: 実際に押しているレーン */
 }
-function release(lane, ts) {
+const grade = dt => { const a = Math.abs(dt); return a <= WIN[0] ? 0 : a <= WIN[1] ? 1 : 2; };
+const drop = (h, k) => { G.hold.splice(G.hold.indexOf(h), 1); h.held = false; h.over = true; judge(k, slideAt(h, h.path && k ? G.T : h.end), 0); };
+/* 弾けたかどうかを決める。触れた時と弾いた時の、よいほうの時刻で判定する */
+function settle(p, ok, t) {
+  G.pend.splice(G.pend.indexOf(p), 1); p.n.over = true;
+  const d = Math.abs(t - p.n.t) < Math.abs(p.dt) ? t - p.n.t : p.dt;
+  if (ok) { G.devs.push(p.dt); judge(grade(d), p.n.lane, d, PINK, true); } else judge(3, p.n.lane, 0);
+}
+const swiped = o => Math.hypot(o.x - o.sx, o.y - o.sy) >= clamp(lw * 0.1, 9, 16);
+function moved(id, ts) {
+  const o = touch.get(id); if (!G || !G.on || !o || !swiped(o)) return;
+  for (const p of [...G.pend]) if (p.id === id) settle(p, true, at(ts) - adj());
+}
+function release(lane, ts, id) {
   if (!G || !G.on || G.auto) return;
   G.down[lane] = Math.max(0, G.down[lane] - 1);
+  for (const p of [...G.pend]) if (p.id === id) settle(p, false, 0);
   if (G.down[lane]) return;
-  G.hold.forEach((h, l) => {
-    if (!h || h.free || h.by !== lane) return;
-    G.hold[l] = null; h.over = true;
-    judge(at(ts) - adj() < h.end - WIN[2] ? 3 : 0, l, 0);
-  });
+  for (const h of [...G.hold]) if (!h.path && !h.free && h.by === lane) drop(h, at(ts) - adj() < h.end - WIN[2] ? 3 : 0);
+}
+
+/* スライドは、どれかの指が帯のそば(となりのレーンまで)にあれば続いているとみなす */
+const REACH = 1.35, SLIP = 0.22;
+function follow(h, t) {
+  if (h.free || (h.key && keys.size)) return true;
+  const u = slideAt(h, t) + 0.5;
+  for (const o of touch.values()) if (Math.abs(spot(o.x, o.y) - u) <= REACH) { h.lost = null; return true; }
+  if (h.lost === null) h.lost = t;
+  return t - h.lost < SLIP;
 }
 
 function step() {
@@ -1083,11 +1182,11 @@ function step() {
   for (let l = 0; l < 6; l++) {
     if (G.auto) {
       let n;
-      while ((n = G.lanes[l][G.idx[l]]) && t >= n.t) { G.idx[l]++; n.done = true; playTap(); G.flash[l] = G.T; judge(0, l, 0, colorOf(n)); if (n.end) G.hold[l] = n; }
+      while ((n = G.lanes[l][G.idx[l]]) && t >= n.t) { G.idx[l]++; n.done = true; playTap(); G.flash[l] = G.T; judge(0, l, 0, colorOf(n), n.flick); if (n.end) { n.held = true; G.hold.push(n); } }
     } else sweep(l, t);
-    const h = G.hold[l];
-    if (h && t >= h.end) { G.hold[l] = null; h.over = true; judge(0, l, 0); }
   }
+  for (const h of [...G.hold]) if (t >= h.end) drop(h, 0); else if (h.path && !G.auto && !follow(h, t)) { h.missed = true; drop(h, 3); }
+  for (const p of [...G.pend]) if (t > p.until) settle(p, false, 0);
 }
 
 function frame() {
@@ -1113,7 +1212,7 @@ function label(text, x, y, size, cols, across) {
   g.fillStyle = gr; g.fillText(text, x, y);
 }
 function drawNote(col, lane, s) {
-  const w = (lw + PAD * 2) * s, h = (nh + PAD * 2) * s;
+  const w = (nw + PAD * 2) * s, h = (nh + PAD * 2) * s;
   g.drawImage(sprites[col], xAt(lane + 0.5, s) - w / 2, yAt(s) - h / 2, w, h);
 }
 /* 判定ラインから立ちのぼる光 */
@@ -1121,6 +1220,34 @@ function pillar(l, col, a, top) {
   const y1 = yAt(1), y0 = yAt(top), gr = g.createLinearGradient(0, y1, 0, y0);
   gr.addColorStop(0, col + 'd9'); gr.addColorStop(1, col + '00');
   g.globalAlpha = a; g.fillStyle = gr; trap(g, l + 0.04, l + 0.96, top, 1); g.fill(); g.globalAlpha = 1;
+}
+
+/* フリックの矢印: ノーツの上で上向きに動く */
+function chevron(x, y, z, col) {
+  g.fillStyle = col; g.beginPath();
+  g.moveTo(x, y - z * 0.7); g.lineTo(x + z, y + z * 0.25); g.lineTo(x + z, y + z * 0.75); g.lineTo(x, y - z * 0.15); g.lineTo(x - z, y + z * 0.75); g.lineTo(x - z, y + z * 0.25); g.closePath(); g.fill();
+}
+function arrow(lane, s, T) {
+  const z = nw * 0.24 * s, x = xAt(lane + 0.5, s), b = calm.matches ? 0 : (T * 2.2 % 1), y = yAt(s) - (nh * 0.62 + nw * (0.2 + 0.1 * b)) * s;
+  chevron(x, y, z * 1.22, '#17153a'); chevron(x, y, z, '#ff9cc4'); chevron(x, y - z * 0.85, z * 1.22, '#17153a'); chevron(x, y - z * 0.85, z, '#ffffff');
+}
+/* 曲がるスライドの帯。細かく区切ってつなぐ */
+function ribbon(n, T, vis, held) {
+  const low = T - Math.log(sEnd) / 2.62 * vis, t0 = Math.max(n.t, held ? T : low), t1 = Math.min(n.end, T + vis); if (t1 <= t0) return;
+  const sAt = t => Math.min(sEnd, depth(1 - (t - T) / vis)), K = clamp(Math.ceil((t1 - t0) / vis * 60), 6, 60), bw = nw / lw * 0.44, pts = [];
+  for (let i = 0; i <= K; i++) { const t = t0 + (t1 - t0) * i / K, s = sAt(t); pts.push([slideAt(n, t) + 0.5, s]); }
+  const side = (a, b) => { g.beginPath(); pts.forEach(([u, s]) => g.lineTo(xAt(u + a, s), yAt(s))); for (let i = K; i >= 0; i--) g.lineTo(xAt(pts[i][0] + b, pts[i][1]), yAt(pts[i][1])); g.closePath(); g.fill(); };
+  g.globalAlpha = n.missed ? 0.22 : held ? 0.88 : 0.62;
+  g.fillStyle = held ? '#8ff7cb' : '#4fe0a8'; side(-bw, bw);
+  g.fillStyle = '#d6ffee'; side(-bw, 0.04 - bw); side(bw - 0.04, bw);
+  /* 曲がり角のしるし */
+  for (const p of n.path.slice(1, -1)) if (p.t > t0 && p.t < t1) {
+    const s = sAt(p.t), x = xAt(p.l + 0.5, s), y = yAt(s), z = lw * 0.13 * s;
+    g.fillStyle = '#ffffff'; g.beginPath(); g.moveTo(x, y - z * 0.6); g.lineTo(x + z, y); g.lineTo(x, y + z * 0.6); g.lineTo(x - z, y); g.fill();
+  }
+  if (t1 === n.end) drawNote(GREEN, slideAt(n, n.end), sAt(n.end));
+  g.globalAlpha = 1;
+  if (held) { const l = slideAt(n, T); pillar(l, GREEN, 0.7 + 0.2 * Math.sin(T * 30), 0.55); drawNote(GREEN, l, 1); }
 }
 
 function draw(T) {
@@ -1146,14 +1273,17 @@ function draw(T) {
   }
 
   /* 長いノーツの帯 */
+  const bw = nw / lw * 0.44;
   for (const n of G.notes) {
     if (!n.end || n.t > T + vis || (n.over && !n.missed)) continue;
-    const held = G.hold[n.lane] === n, s0 = held ? 1 : Math.min(depth(prog(n.t)), sEnd), s1 = depth(Math.max(0, prog(n.end)));
+    const held = !!n.held;
+    if (n.path) { ribbon(n, T, vis, held); continue; }
+    const s0 = held ? 1 : Math.min(depth(prog(n.t)), sEnd), s1 = depth(Math.max(0, prog(n.end)));
     if (s1 >= s0) continue;
     g.globalAlpha = n.missed ? 0.22 : held ? 0.88 : 0.62;
-    g.fillStyle = held ? '#8ff7cb' : '#4fe0a8'; trap(g, n.lane + 0.1, n.lane + 0.9, s1, s0); g.fill();
+    g.fillStyle = held ? '#8ff7cb' : '#4fe0a8'; trap(g, n.lane + 0.5 - bw, n.lane + 0.5 + bw, s1, s0); g.fill();
     g.fillStyle = '#d6ffee';
-    trap(g, n.lane + 0.1, n.lane + 0.14, s1, s0); g.fill(); trap(g, n.lane + 0.86, n.lane + 0.9, s1, s0); g.fill();
+    trap(g, n.lane + 0.5 - bw, n.lane + 0.54 - bw, s1, s0); g.fill(); trap(g, n.lane + 0.46 + bw, n.lane + 0.5 + bw, s1, s0); g.fill();
     if (prog(n.end) > 0) drawNote(GREEN, n.lane, s1);
     g.globalAlpha = 1;
     if (held) { pillar(n.lane, GREEN, 0.7 + 0.2 * Math.sin(T * 30), 0.55); drawNote(GREEN, n.lane, 1); }
@@ -1166,18 +1296,22 @@ function draw(T) {
     const s = depth(prog(n.t)), m = G.notes[i - 1];
     if (s > sEnd * 1.1) continue;
     if (m && m.t === n.t && !m.done) {
-      const h = Math.max(1, nh * 0.16 * s);
+      const h = Math.max(1, Math.min(nh, 44) * 0.16 * s);
       g.fillStyle = '#fff3c4'; g.fillRect(xAt(Math.min(n.lane, m.lane) + 0.5, s), yAt(s) - h / 2, Math.abs(m.lane - n.lane) * lw * s, h);
       drawNote(colorOf(m), m.lane, s);
     }
     drawNote(colorOf(n), n.lane, s);
+    if (n.flick) arrow(n.lane, s, T);
+    if (m && m.t === n.t && !m.done && m.flick) arrow(m.lane, s, T);
   }
+  for (const p of G.pend) { drawNote(PINK, p.n.lane, 1); arrow(p.n.lane, 1, T); }
 
   /* 取った瞬間の光・輪・かけら */
   G.fx = G.fx.filter(f => T - f.t < 0.42 && T >= f.t);
   for (const f of G.fx) {
     const p = (T - f.t) / 0.42, e = 1 - (1 - p) ** 3, x = xAt(f.l + 0.5, 1);
     pillar(f.l, f.c, (1 - p) * (f.k ? 0.6 : 1), 0.62);
+    if (f.up) { g.globalAlpha = 1 - p; chevron(x, ly - lw * (0.5 + 1.1 * e), lw * 0.3, '#ffffff'); }
     g.globalAlpha = 1 - p; g.strokeStyle = '#ffffff'; g.lineWidth = 4 * (1 - p) + 1;
     g.beginPath(); g.ellipse(x, ly, lw * (0.3 + 0.45 * e), lw * (0.1 + 0.15 * e), 0, 0, 7); g.stroke();
     for (let j = 0; j < (f.k ? 4 : 8); j++) {
@@ -1228,7 +1362,8 @@ function pause() {
   if (!G || !G.on) return;
   stopSrc();
   G.down.fill(0); touch.clear(); keys.clear();
-  G.hold.forEach(h => { if (h) h.free = true; });   /* 長押し中の停止は、押し続けた扱いにする */
+  for (const p of [...G.pend]) settle(p, true, p.n.t + p.dt);
+  G.hold.forEach(h => { h.free = true; });   /* 長押し中の停止は、押し続けた扱いにする */
   show('paused'); $('pauseBtn').hidden = true; $('resume').focus();
 }
 async function resume() {
@@ -1272,9 +1407,11 @@ cv.addEventListener('pointerdown', e => {
   e.preventDefault();
   try { cv.setPointerCapture(e.pointerId); } catch (x) {}
   const l = laneAt(e.clientX, e.clientY);
-  touch.set(e.pointerId, l); press(l, e.timeStamp);
+  touch.set(e.pointerId, { l, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY }); press(l, e.timeStamp, e.pointerId);
 });
-const up = e => { if (touch.has(e.pointerId)) { const l = touch.get(e.pointerId); touch.delete(e.pointerId); release(l, e.timeStamp); } };
+const move = e => { const o = touch.get(e.pointerId); if (o) { o.x = e.clientX; o.y = e.clientY; moved(e.pointerId, e.timeStamp); } };
+cv.addEventListener('pointermove', move);
+const up = e => { const o = touch.get(e.pointerId); if (o) { if (e.type === 'pointerup') move(e); touch.delete(e.pointerId); release(o.l, e.timeStamp, e.pointerId); } };
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
 /* iPadの拡大・選択・スクロールを止める */
 for (const t of ['touchstart', 'touchmove', 'touchend']) cv.addEventListener(t, e => { if (e.cancelable) e.preventDefault(); }, { passive: false });
@@ -1309,7 +1446,7 @@ function menu() {
   $('jacket').innerHTML = burst(s);
   $('go').textContent = cfg.auto ? 'お手本を見る' : 'はじめる';
 }
-const FMT = { speed: v => v.toFixed(1), offset: v => (v > 0 ? '+' : '') + v + 'ms', music: v => v + '%', tap: v => v + '%' };
+const FMT = { speed: v => v.toFixed(1), size: v => v + '%', offset: v => (v > 0 ? '+' : '') + v + 'ms', music: v => v + '%', tap: v => v + '%' };
 function sliders() { for (const k in FMT) { $(k).value = cfg[k]; $(k + 'O').textContent = FMT[k](cfg[k]); } $('auto').checked = cfg.auto; }
 const pick = (box, key) => $(box).addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -1319,7 +1456,14 @@ $('songs').addEventListener('click', () => note(''));
 $('file').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; addSong(f); });
 $('delBtn').onclick = removeSong;
 pick('songs', 'song'); pick('levels', 'lv');
-for (const k in FMT) $(k).addEventListener('input', e => { cfg[k] = +e.target.value; $(k + 'O').textContent = FMT[k](cfg[k]); save('mutsu.cfg', cfg); applyVolume(); });
+for (const k in FMT) $(k).addEventListener('input', e => { cfg[k] = +e.target.value; $(k + 'O').textContent = FMT[k](cfg[k]); save('mutsu.cfg', cfg); applyVolume(); if (k === 'size') preview(); });
+/* 大きさの見本を、遊ぶときと同じ寸法で見せる */
+function preview() {
+  layout(); const c = $('sizeP'); c.hidden = false;
+  const w = c.clientWidth, h = 118; c.width = w * R; c.height = h * R; const x = c.getContext('2d'), sw = nw + PAD * 2, sh = nh + PAD * 2;
+  x.scale(R, R); x.fillStyle = '#100f2b'; x.fillRect(0, 0, w, h); x.fillStyle = '#4a4780'; for (const q of [-1.5, -0.5, 0.5, 1.5]) x.fillRect(w / 2 + q * lw - 1, 0, 2, h);
+  x.drawImage(sprites[CYAN], w / 2 - sw / 2, h / 2 - sh / 2, sw, sh);
+}
 $('auto').addEventListener('change', e => { cfg.auto = e.target.checked; save('mutsu.cfg', cfg); menu(); });
 $('go').onclick = $('retry1').onclick = $('retry2').onclick = begin;
 $('quit1').onclick = $('quit2').onclick = toMenu;
@@ -1333,7 +1477,7 @@ if ('serviceWorker' in navigator && self === top && (location.protocol === 'http
   navigator.serviceWorker.register('sw.js').catch(() => {});
 
 /* 動作確認用 */
-window.__mutsu = { addSong, mine, pos: l => [xAt(l + 0.5, 1), ly], SONGS, chart, lengthOf, renderSong, get G() { return G; }, get ac() { return ac; } };
+window.__mutsu = { slideAt, WIN, get lw() { return lw; }, addSong, mine, pos: l => [xAt(l + 0.5, 1), ly], SONGS, chart, lengthOf, renderSong, get G() { return G; }, get ac() { return ac; } };
 }
 </script>
 </body>
